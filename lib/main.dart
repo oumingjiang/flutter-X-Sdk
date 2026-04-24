@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_module/streamer_doubleboard.dart' as doubleboard;
 import 'package:flutter_module/streamer_leaffall.dart';
+import 'package:flutter_module/streamer_pizza.dart';
 import 'package:flutter_module/streamer_sideslip.dart';
 import 'package:flutter_module/streamer_skating.dart';
 import 'package:flutter_module/streamer_skatingjturn.dart';
@@ -24,7 +25,8 @@ class _MyAppState extends State<MyApp> {
   SnowboardStreamerSkatingJturn? _jturn; //单脚J型转弯
   SnowboardStreamerSideSlip? _sideslip; //后刃推坡练习
   SnowboardStreamerLeafFall? _leaffall; //推坡斜滑降练习，前刃落叶飘
-  doubleboard.SnowboardStreamerDoubleBoard? _doubleBoard;
+  doubleboard.SnowboardStreamerDoubleBoard? _doubleBoard;//双脚滑行
+  SnowboardStreamerPizza? _pizza;//双板初学者训练
 
   @override
   void initState() {
@@ -279,6 +281,35 @@ class _MyAppState extends State<MyApp> {
 
           /*****************************end 双板 end**************************/
 
+      /*****************************start 双板初学者训练 start**************************/
+        case 'initStreamerPizza':
+          bool isHalfSnowplow = call.arguments['isHalfSnowplow']; // true 半犁式转弯 false 犁式转弯
+          _pizza = SnowboardStreamerPizza(isHalfSnowplow: isHalfSnowplow);
+          return {
+            'success': true,
+            'message': 'Pizza initialized successfully',
+          };
+
+        case 'processHexLine_Pizza':
+          if (_pizza == null) {
+            throw PlatformException(
+              code: 'NOT_INITIALIZED',
+              message:
+              'Pizza not initialized. Call initStreamerPizza first.',
+            );
+          }
+
+          String hex = call.arguments['hex'];
+          String timestamp = call.arguments['timestamp'];
+
+          Map<String, dynamic>? result = await _pizza!.processHexLine(
+            hex,
+            timestamp,
+          );
+
+          return result;
+
+      /*****************************end 双板初学者训练 end**************************/
         default:
           throw PlatformException(
             code: 'Unknown method',

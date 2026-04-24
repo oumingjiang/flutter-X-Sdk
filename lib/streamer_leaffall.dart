@@ -9,7 +9,7 @@ import 'streamer.dart';
 import 'streamer_sideslip.dart';
 
 class SnowboardStreamerLeafFall extends SnowboardStreamerSideSlip {
-  // final String outputDir = "./ski_leaffall";
+  final String outputDir = "./ski_leaffall";
   SnowboardStreamerLeafFall({
     required double leftBindingAngle,
     required double rightBindingAngle,
@@ -114,20 +114,25 @@ class SnowboardStreamerLeafFall extends SnowboardStreamerSideSlip {
     DateTime currentTime = parseDataTimestamp(timestamp);
 
     SensorSample firstSample = samples[0];
-    latestGyro[side] = firstSample.gyrDPS;
+    if (side == 'RIGHT') {
+      // 只有右脚计算气压高度
+      double rawAlt = calculateAltitudeFromPressure(firstSample.press / 100);
+      altQueue['RIGHT']!.addLast(rawAlt);
+      if (altQueue['RIGHT']!.length > (windowSize / packetRate)) altQueue['RIGHT']!.removeFirst();
 
-    double rawAlt = calculateAltitudeFromPressure(firstSample.press/100);
-    altQueue[side]!.addLast(rawAlt);
-    if (altQueue[side]!.length > (windowSize / packetRate)) altQueue[side]!.removeFirst();
+      masterFilteredAlt = getMovingAverage('RIGHT', 3);
 
-    double vSpeed = 0.0;
-    double filteredAlt = getMovingAverage(side, 3);
-    //print("runStartAlt[side]:${runStartAlt[side]}");
-    double totalDrop = (runStartAlt[side] ?? 0.0) - filteredAlt; // 滑行开始到现在的落差
-    if (altQueue[side]!.length > 6) {
-      double oldAlt1s = getMovingAverageAtOffset(side, 6, 3);
-      vSpeed = (filteredAlt - oldAlt1s);
+      if (altQueue['RIGHT']!.length > 6) {
+        double oldAlt1s = getMovingAverageAtOffset('RIGHT', 6, 3);
+        masterVSpeed = (masterFilteredAlt - oldAlt1s);
+      }
     }
+    // 无论哪只脚的数据，状态判断和缓存都使用右脚算出的 master 值
+    double vSpeed = masterVSpeed;
+    double filteredAlt = masterFilteredAlt;
+
+    double totalDrop = (runStartAlt['RIGHT'] ?? runStartAlt[side] ?? 0.0) - filteredAlt; // 滑行开始到现在的落差
+    latestGyro[side] = firstSample.gyrDPS;
 
     updateSkiStatus(side, firstSample, vSpeed);
 

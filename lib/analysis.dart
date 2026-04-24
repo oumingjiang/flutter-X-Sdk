@@ -695,14 +695,66 @@ class SkiRunAnalyzer {
     }
     double maxCadence = 0.0;
     // 取连续两次换刃频率的平均值进行平滑处理
-    //List<double> smoothedCadences = [];
+    List<double> smoothedCadences = [];
     if (rawCadences.length > 1) {
       for (int i = 0; i < rawCadences.length - 1; i++) {
         // 平均值 = (第 N 次频率 + 第 N+1 次频率) / 2
-        double cadence = min(rawCadences[i], rawCadences[i+1]);
+        double cadence = (rawCadences[i] + rawCadences[i+1])/2;
         maxCadence = max(cadence, maxCadence);
-        //smoothedCadences.add(cadence);
+        smoothedCadences.add(cadence);
       }
+    }
+    double avgCadence = calcAvg(smoothedCadences);
+    print("708 avgCadence:$avgCadence");
+    List<String> skills = [];
+    if (avgCadence > 30 && avgCadence < 60) skills.add("小回转");
+    else if (avgCadence > 60) skills.add("滚刃");
+
+    // 换刃水平判定 (流畅 vs 初学者) ---
+    // 汇总所有换刃的高质量评级 (S + A)
+    int totalHighTiming = (stats.timingToeToHeel['S'] ?? 0) + (stats.timingToeToHeel['A'] ?? 0) +
+        (stats.timingHeelToToe['S'] ?? 0) + (stats.timingHeelToToe['A'] ?? 0);
+
+    int totalHighRoundness = (stats.roundnessToe['S'] ?? 0) + (stats.roundnessToe['A'] ?? 0) +
+        (stats.roundnessHeel['S'] ?? 0) + (stats.roundnessHeel['A'] ?? 0);
+
+    double timingHighRatio = stats.totalTransitions > 0 ? totalHighTiming / stats.totalTransitions : 0.0;
+    double roundnessHighRatio = stats.totalTransitions > 0 ? totalHighRoundness / stats.totalTransitions : 0.0;
+
+    if (roundnessHighRatio <= 0.2 || timingHighRatio <= 0.3) {
+      // 如果高质量占比低于 30%，特别是圆润度不足（代表动作僵硬、扭转过快），判定为初学者
+      skills.add("初学者换刃");
+    }
+    else {
+      skills.add("流畅换刃");
+    }
+    if (avgCadence > 0) {
+      if (avgCadence > 50) {
+        skills.add("换刃节奏(快)"); // 对应小回转节奏
+      } else if (avgCadence >= 30) {
+        skills.add("换刃节奏(中)"); // 对应标准滑行节奏
+      } else if (avgCadence >= 15){
+        skills.add("换刃节奏(慢)"); // 对应初学者或大半径滑行
+      }
+    }
+
+    if (stats.maxSymmetry > 90.0) {
+      skills.add("弯型对称");
+    }
+    if ((stats.roundnessToe['S'] ?? 0) > 0 || (stats.roundnessHeel['S'] ?? 0) > 0) {
+      skills.add("弯型圆润");
+    }
+    if ((stats.timingToeToHeel['S'] ?? 0) > 0) {
+      skills.add("换刃时机(前换后)");
+    }
+    if ((stats.timingHeelToToe['S'] ?? 0) > 0) {
+      skills.add("换刃时机(后换前)");
+    }
+    if (stats.openTurnCount > 5) {
+      skills.add("开放弯");
+    }
+    if (stats.closedTurnCount > 10) {
+      skills.add("闭合弯");
     }
     // 统计最快节奏：从平滑后的数据中剔除 Top 10%
     // if (smoothedCadences.isNotEmpty) {
@@ -733,7 +785,12 @@ class SkiRunAnalyzer {
 
     double avgCarvingHeel = (stats.heelTotalCount > 0) ? stats.heelCarvingCount / stats.heelTotalCount : 0.0;
     //double avgSkiddingHeel = 1.0 - avgCarvingHeel;
-
+    if (avgCarvingToe > 0.5) {
+      skills.add("前刃走刃");
+    }
+    if (avgCarvingHeel > 0.5) {
+      skills.add("后刃走刃");
+    }
     Map<String, dynamic> finalReport = {
       "summary": {
         "totalTransitions": stats.totalTransitions,
@@ -765,6 +822,7 @@ class SkiRunAnalyzer {
       "maxSymmetry": double.parse(stats.maxSymmetry.toStringAsFixed(2)) ?? 0.0,
       "openTurnCount":stats.openTurnCount ?? 0,
       "closedTurnCount":stats.closedTurnCount ?? 0,
+      "skills":skills,
       "details": validCycles.map((c) => {
         "startIdx": c.startIdx,
         "endIdx": c.endIdx,

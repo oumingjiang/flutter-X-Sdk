@@ -26,6 +26,7 @@ class DoubleSkiCycle {
   double verticalSpeed;
   bool isSnowplow;
   bool isSnowplowCandidate = false; // 疑似犁式
+  bool isHalfSnowplowCandidate = false;
 
   DoubleSkiCycle({
     required this.startIdx, required this.endIdx, required this.turnDirection,
@@ -39,6 +40,7 @@ class DoubleSkiCycle {
     required this.verticalSpeed,
     required this.isSnowplow,
     required this.isSnowplowCandidate,
+    required this.isHalfSnowplowCandidate,
   });
 }
 
@@ -48,6 +50,8 @@ class SkiRunAnalyzerDouble {
   static const double TURN_SHAPE_THRESHOLD = 90.0;
   List<double> cycleSlopeRanges = [];
   int fallCount = 0;
+  int totalHalfPlowCandidates = 0;
+  int totalPlowCandidates = 0;
 
   // 1. 评分逻辑核心函数
   Map<String, int> _calculateSkiingScore({
@@ -115,8 +119,8 @@ class SkiRunAnalyzerDouble {
   }
   String _getScoreRating(double score) {
     if (score > 95) return "S";
-    if (score > 90) return "A";
-    if (score > 80) return "B";
+    if (score > 85) return "A";
+    if (score > 70) return "B";
     return "C";
   }
 
@@ -169,22 +173,24 @@ class SkiRunAnalyzerDouble {
     List<Map<String, dynamic>> syncedData = _syncDualLegData(leftData, rightData);
     if (syncedData.isEmpty) return {};
 
-    List<double> rawLYaw = syncedData.map<double>((e) => e['L_Yaw']).toList();
-    List<double> rawRYaw = syncedData.map<double>((e) => e['R_Yaw']).toList();
+    List<double> filteredLYaw = lowPassFilter(syncedData.map<double>((e) => e['L_Yaw'] as double).toList(), 1.0);
+    List<double> filteredRYaw = lowPassFilter(syncedData.map<double>((e) => e['R_Yaw'] as double).toList(), 1.0);
 
+    List<double> filteredLRoll = lowPassFilter(syncedData.map<double>((e) => e['L_Roll'] as double).toList(), 1.0);
+    List<double> filteredRRoll = lowPassFilter(syncedData.map<double>((e) => e['R_Roll'] as double).toList(), 1.0);
     // 全局去趋势：消除“爬坡”分量
-    List<double> cleanLYaw = _detrend(rawLYaw);
-    List<double> cleanRYaw = _detrend(rawRYaw);
-    for (int i = 0; i < syncedData.length; i++) {
-      syncedData[i]['L_Yaw'] = cleanLYaw[i];
-      syncedData[i]['R_Yaw'] = cleanRYaw[i];
-    }
+    filteredLYaw = _detrend(filteredLYaw);
+    filteredRYaw = _detrend(filteredRYaw);
+    // for (int i = 0; i < syncedData.length; i++) {
+    //   syncedData[i]['L_Yaw'] = cleanLYaw[i];
+    //   syncedData[i]['R_Yaw'] = cleanRYaw[i];
+    // }
 
-    List<double> avgYaw = syncedData.map<double>((e) => (e['L_Yaw'] + e['R_Yaw']) / 2.0).toList();
+    //List<double> avgYaw = syncedData.map<double>((e) => (e['L_Yaw'] + e['R_Yaw']) / 2.0).toList();
     //List<double> avgYaw = syncedData.map<double>((e) => e['L_Yaw']).toList();
-    List<double> yawFiltered = lowPassFilter(avgYaw, 1.0);
-    List<int> yawExtrema = findExtremaIndices(yawFiltered, 100, 30.0, true);
-    yawExtrema.addAll(findExtremaIndices(yawFiltered, 100, 30.0, false));
+    //List<double> yawFiltered = lowPassFilter(avgYaw, 1.0);
+    List<int> yawExtrema = findExtremaIndices(filteredLYaw, 100, 30.0, true);
+    yawExtrema.addAll(findExtremaIndices(filteredLYaw, 100, 30.0, false));
     yawExtrema.sort();
 
     List<DoubleSkiCycle> cycles = [];
@@ -205,15 +211,15 @@ class SkiRunAnalyzerDouble {
       int peakIdx = start;
 
       for (int k = start; k < end; k++) {
-        if (syncedData[k]['L_Roll'].abs() > maxEdgeL) {
-          maxEdgeL = syncedData[k]['L_Roll'].abs();
+        if (filteredLRoll[k].abs() > maxEdgeL) {
+          maxEdgeL = filteredLRoll[k].abs();
           peakIdx = k;
         }
-        maxEdgeR = max(maxEdgeR, syncedData[k]['R_Roll'].abs());
+        maxEdgeR = max(maxEdgeR, filteredRRoll[k].abs());
       }
       // 垂直速度计算 (m/s)
       double vSpeed = (syncedData[end]['L_Alt'] - syncedData[start]['L_Alt']) / (len / 100);
-      String roundnessRating = evaluateRoundness(yawFiltered.sublist(start, end));
+      String roundnessRating = evaluateRoundness(filteredLYaw.sublist(start, end));
 
       // --- 摔倒检测逻辑 ---
       //双脚立刃 > 60度 且 垂直位移静止
@@ -238,7 +244,7 @@ class SkiRunAnalyzerDouble {
       // 如果走到这里且 isYawSmooth 为 true，说明滑行已重新回归正弦周期
       lastCycleWasFall = false;
 
-      double yawChange = yawFiltered[end] - yawFiltered[start];
+      double yawChange = filteredLYaw[end] - filteredLYaw[start];
       String direction = yawChange > 0 ? "Right" : "Left";
 
       double yawTurnDuration = (end - start).toDouble();
@@ -258,12 +264,15 @@ class SkiRunAnalyzerDouble {
 
         // 综合误差（各占50%）并转化为百分比评分
         double totalErr = (ampErr * 0.5) + (durErr * 0.5);
-        currentSymmetry = (1.0 - totalErr) * 100.0 * 0.95;
+        currentSymmetry = (1.0 - totalErr) * 100.0 * 0.98;
       }
 
       // --- 平行率分析（基于相对位移，消除漂移影响） ---
-      List<double> leftYaws = syncedData.sublist(start, end).map<double>((e) => (e['L_Yaw'] as double)).toList();
-      List<double> rightYaws = syncedData.sublist(start, end).map<double>((e) => (e['R_Yaw'] as double)).toList();
+      List<double> leftYaws = filteredLYaw.sublist(start, end);
+      List<double> rightYaws = filteredRYaw.sublist(start, end);
+
+      // List<double> leftAccY = syncedData.sublist(start, end).map<double>((e) => (e['L_Acc_Y'] as double)).toList();
+      // List<double> rightAccY = syncedData.sublist(start, end).map<double>((e) => (e['R_Acc_Y'] as double)).toList();
       //TODO 需要对齐吗？
       // var align = _alignPhase(leftYaws, rightYaws, 10);
       // leftYaws = align['left']!;
@@ -272,148 +281,97 @@ class SkiRunAnalyzerDouble {
       double sumAmpScore = 0;
       int trendMatchCount = 0;
       double trendScore = 0.0;
-      for (int k = 1; k < leftYaws.length; k++) {
+      int sampleCount = 0;
+      double forceScore= 0.0;
+      for (int k = 30; k < leftYaws.length; k+=30) {
         // 幅度相似性 (基于相对位移)
-        double deltaL = leftYaws[k] - leftYaws[0];
-        double deltaR = rightYaws[k] - rightYaws[0];
+        double deltaL = leftYaws[k] - leftYaws[k-30];
+        double deltaR = rightYaws[k] - rightYaws[k-30];
         double relativeDiff = (deltaL - deltaR).abs();
-        // double frameScore;
-        // if (relativeDiff < 10.0) {
-        //   // 精准区间 (0-10度)：分值保持在 1.0 ~ 0.85，奖励极高的平行度
-        //   frameScore = 1.0 - (relativeDiff / 10.0) * 0.15;
-        // } else if (relativeDiff < 15.0) {
-        //   // 优秀区间 (10-15度)：分值 0.85 ~ 0.70
-        //   frameScore = 0.85 - ((relativeDiff - 10.0) / 5.0) * 0.15;
-        // } else if (relativeDiff < 25.0) {
+
+        // 平行转弯时，双板承受的向心力 Acc_Y 应该成比例
+        // double accDiff = (leftAccY[k].abs() - rightAccY[k].abs()).abs();
+        // forceScore = (1.0 - accDiff / 0.5).clamp(0.0, 1.0); // 0.5g 为较大偏差
+
+        //print("281 deltaL:$deltaL, deltaR:$deltaR, relativeDiff:$relativeDiff");
+        double frameScore;
+        if (relativeDiff < 3.0) {
+          // 精准区间 (0-5度)：分值保持在 1.0 ~ 0.85，奖励极高的平行度
+          frameScore = 1.0 - (relativeDiff / 3.0) * 0.15;
+        }
+        else if (relativeDiff < 8.0) {
+          // 优秀区间 (5-10度)：分值 0.85 ~ 0.70
+          frameScore = 0.85 - ((relativeDiff - 3.0) / 5.0) * 0.15;
+        }
+        // else if (relativeDiff < 25.0) {
         //   // 良好区间 (15-25度)：分值 0.70 ~ 0.30，斜率变陡，鼓励向 15度以内靠拢
         //   frameScore = 0.7 - ((relativeDiff - 15.0) / 10.0) * 0.4;
         // }
-        // else {
-        //   // 较差区间 (25-35度)：分值 0.30 ~ 0.0，超过 35度得 0 分
-        //   //frameScore = (0.3 - ((relativeDiff - 25.0) / 10.0) * 0.3).clamp(0.0, 1.0);
-        //   frameScore = 0;
-        // }
-        //
-        // sumAmpScore += frameScore;
-        // 25度硬阈值，线性扣分
-        sumAmpScore += (1.0 - (relativeDiff / PARALLEL_THRESHOLD)).clamp(0.0, 1.0);
-
-        // 趋势一致性 (Trend Consistency)
-        // double stepL = leftYaws[k] - leftYaws[k - 1];
-        // double stepR = rightYaws[k] - rightYaws[k - 1];
-        // 判定：同正或同负表示趋势一致；微小波动(<0.05)视为静止一致
-        // if ((stepL * stepR > 0) || (stepL.abs() < 0.05 && stepR.abs() < 0.05)) {
-        //   trendMatchCount++;
-        // }
+        else {
+          // 较差区间 (25-35度)：分值 0.30 ~ 0.0，超过 35度得 0 分
+          //frameScore = (0.3 - ((relativeDiff - 25.0) / 10.0) * 0.3).clamp(0.0, 1.0);
+          frameScore = 0;
+        }
+        sumAmpScore += frameScore;
+        sampleCount++;
       }
-      double ampScore = (sumAmpScore / (len - 1)) * 100;
-      //double trendScore = (trendMatchCount / (len - 1)) * 100;
-      // 将该弯道的平行率转为百分比
-      //double avgP = (trendScore * 0.5 + ampScore * 0.5);
-
-
-      //double shapeSimYaw = _calculateCosineSimilarity(leftYaws, rightYaws) * 100;
-      double avgP = ampScore;
-      //double avgP = (trendScore * 0.5 + ampScore * 0.5);//+ shapeSimYaw * 0.2
-      //print("189 $start->$end avgP:$avgP, trendScore:$trendScore, ampScore:$ampScore");
+      double avgP = (sampleCount > 0) ? (sumAmpScore / sampleCount) * 100 : 0;
+      print("319 $start->$end avgP:$avgP");
       // --- 立刃同步分析 ---
-      //TODO 立刃同步率较低，应该降低采样率？
-      List<double> leftRolls = syncedData.sublist(start, end).map<double>((e) => (e['L_Roll'] as double).abs()).toList();
-      List<double> rightRolls = syncedData.sublist(start, end).map<double>((e) => (e['R_Roll'] as double).abs()).toList();
+      List<double> leftRolls = filteredLRoll.sublist(start, end);
+      List<double> rightRolls = filteredRRoll.sublist(start, end);
 
-      var alignment = _alignPhase(leftRolls, rightRolls, 10);
-      List<double> aL = alignment['left']!;
-      List<double> aR = alignment['right']!;
-      int bestShift = alignment['bestShift']![0].toInt();
+      // var alignment = _alignPhase(leftRolls, rightRolls, 10);
+      // List<double> aL = alignment['left']!;
+      // List<double> aR = alignment['right']!;
+      // int bestShift = alignment['bestShift']![0].toInt();
 
-      // 趋势一致性统计 (基于对齐后的数据 aL, aR)
+      //趋势一致性统计 (基于对齐后的数据 aL, aR)
       trendMatchCount = 0;
-      int step = 5; // 采用跨帧步长增加鲁棒性
-      for (int k = step; k < aL.length; k++) {
-        double diffL = aL[k] - aL[k - step];
-        double diffR = aR[k] - aR[k - step];
+      int step = 20; // 采用跨帧步长增加鲁棒性
+      double totalMagScore = 0.0;
+      int magCount = 0;
+      for (int k = step; k < leftRolls.length; k++) {
+        double diffL = leftRolls[k] - leftRolls[k - step];
+        double diffR = rightRolls[k] - rightRolls[k - step];
+        double relativeDiff = (diffL - diffR).abs();
         if (diffL * diffR > 0 || (diffL.abs() < 0.2 && diffR.abs() < 0.2)) {
           trendMatchCount++;
         }
+        //double magScore = 1.0;
+        double valL = leftRolls[k].abs();
+        double valR = rightRolls[k].abs();
+        if (valL > 5.0 || valR > 5.0) { // 过滤微小干扰
+          double maxVal = max(valL, valR);
+          double absDiff = (valL - valR).abs();
+          // 线性惩罚：差值占最大值的比例
+          totalMagScore += (1.0 - (absDiff / maxVal)).clamp(0.0, 1.0);
+          magCount++;
+          // 附加硬惩罚：如果两板绝对差值超过 15 度，说明是明显的 A-frame 或失控
+          //if (absDiff > 15.0) magScore *= 0.5;
+        }
       }
-      trendScore = (aL.length > step) ? (trendMatchCount / (aL.length - step)) * 100 : 0;
+      trendScore = (leftRolls.length > step) ? (trendMatchCount / (leftRolls.length - step)) * 100 : 0;
 
       // 时差得分 (直接使用 bestShift 计算)
       // 0 帧偏移为 100 分，5 帧(0.05s)偏移为 60 分
       //double timingScore = (1.0 - (bestShift.abs() / 12.5)).clamp(0.0, 1.0) * 100;
 
-      // 幅度相似性 (基于对齐后的数据)
-      // double sumInstantEdgeSym = 0;
-      // int edgeSampleCount = 0;
-      // for (int k = 0; k < aL.length; k += 10) {
-      //   if (aL[k] > 5.0 || aR[k] > 5.0) {
-      //     sumInstantEdgeSym += (min(aL[k], aR[k]) / max(aL[k], aR[k]));
-      //     edgeSampleCount++;
-      //   }
-      // }
-      // double edgeSym = (edgeSampleCount > 0) ? (sumInstantEdgeSym / edgeSampleCount) * 100 : 0;
 
-      // 趋势一致性统计：检查每一帧是否同增同减
-      trendMatchCount = 0;
-      for (int k = 1; k < leftRolls.length; k++) {
-        double diffL = leftRolls[k] - leftRolls[k - 1];
-        double diffR = rightRolls[k] - rightRolls[k - 1];
-        // 如果符号相同（同为正或同为负），说明趋势一致
-        if (diffL * diffR > 0 || (diffL.abs() < 0.1 && diffR.abs() < 0.1)) {
-          trendMatchCount++;
-        }
-      }
-      trendScore = (leftRolls.length > 1) ? (trendMatchCount / (leftRolls.length - 1)) * 100 : 0;
-      //
-      // 峰值时差计算：找到两板各自到达最大立刃的角度和索引
-      // int lPeakRelIdx = findArgMaxInRange(leftRolls, 0, leftRolls.length);
-      // int rPeakRelIdx = findArgMaxInRange(rightRolls, 0, rightRolls.length);
-      // int timingDiff = (lPeakRelIdx - rPeakRelIdx).abs();
-      // // 映射为分数：差 0 帧 100 分，差值超过周期的 30% 为 0 分
-      //double timingScore = (1.0 - (timingDiff / (leftRolls.length * 0.8))).clamp(0.0, 1.0) * 100;
-      //
-      //幅度相似性
-      double lMax = leftRolls.isNotEmpty ? leftRolls.reduce(max) : 0;
-      double rMax = rightRolls.isNotEmpty ? rightRolls.reduce(max) : 0;
-      double edgeSym = (lMax > 0 && rMax > 0) ? (min(lMax, rMax) / max(lMax, rMax)) * 100 : 0;
-      // double sumInstantEdgeSym = 0;
-      // int edgeSampleCount = 0;
-      // for (int k = 0; k < leftRolls.length; k += 10) {
-      //   double valL = leftRolls[k];
-      //   double valR = rightRolls[k];
-      //
-      //   // 过滤掉接近平贴雪面或角度极小的杂讯 (阈值设为 5.0)
-      //   if (valL > 5.0 || valR > 5.0) {
-      //     double instantSym = (valL > 0 && valR > 0)
-      //         ? (min(valL, valR) / max(valL, valR))
-      //         : 0.0;
-      //     sumInstantEdgeSym += instantSym;
-      //     edgeSampleCount++;
-      //   }
-      // }
-      // double edgeSym = (edgeSampleCount > 0) ? (sumInstantEdgeSym / edgeSampleCount) * 100 : 0;
-
-      //形状相关性 (Pearson)
-      double shapeSimRoll = _calculateCorrelation(aL, aR);
 
       // --- 综合立刃同步率评分 ---
-      //double totalSyncScore = edgeSym * 0.2 +  shapeSimRoll*100* 0.8;
-      double totalSyncScore = trendScore; //TODO 需要考虑立刃幅度吗?
-      //print("353 $start->$end avgS:$totalSyncScore, trendScore:$trendScore, edgeSym:$edgeSym, shapeSimRoll$shapeSimRoll");
-      //double totalSyncScore = shapeSimRoll * 100;
+      //double totalSyncScore = edgeSym * 0.3 +  trendScore* 0.7;
+      double magScore = (totalMagScore/magCount)* 100;
+      double totalSyncScore = trendScore* 0.7 + magScore*0.3; //TODO 需要考虑立刃幅度吗?
+      print("409 $start->$end avgS:$totalSyncScore, trendScore:$trendScore, magScore:$magScore");
 
-      // TODO：如果立刃同步率为负，平行率置为0
-      //print("400 shapeSimRoll:$shapeSimRoll");
-      // if (shapeSimRoll < -0.4) {
-      //   avgP = 0;
-      // }
 
       int entryEnd = start + (len * 0.2).round();
       if (entryEnd <= start) entryEnd = start + 1;
 
       // 提取入弯阶段的 Yaw 序列
-      List<double> entryLYaws = syncedData.sublist(start, entryEnd + 1).map<double>((e) => e['L_Yaw']).toList();
-      List<double> entryRYaws = syncedData.sublist(start, entryEnd + 1).map<double>((e) => e['R_Yaw']).toList();
+      List<double> entryLYaws = filteredLYaw.sublist(start, entryEnd + 1);
+      List<double> entryRYaws = filteredRYaw.sublist(start, entryEnd + 1);
 
       //相关性 (节奏同步)：使用皮尔逊系数衡量变化趋势是否一致
       double entryCorr = _calculateCorrelation(entryLYaws, entryRYaws);
@@ -430,29 +388,29 @@ class SkiRunAnalyzerDouble {
       String entryRating = _getScoreRating(entryScore);
 
       // --- 弯中评级 (基于立刃最高点前后的立刃同步性) ---
-      int apexStart = max(start, peakIdx - 5);
-      int apexEnd = min(end, peakIdx + 5);
+      int apexStart = max(start, peakIdx - 50);
+      int apexEnd = min(end, peakIdx + 50);
 
       double sumApexEdgeDiff = 0;
       int apexSamples = 0;
-      for (int k = apexStart; k <= apexEnd && k < syncedData.length; k++) {
-        sumApexEdgeDiff += (syncedData[k]['L_Roll'].abs() - syncedData[k]['R_Roll'].abs()).abs();
+      for (int k = apexStart; k <= apexEnd && k < filteredLRoll.length; k+=5) {
+        sumApexEdgeDiff += (filteredLRoll[k] - filteredRRoll[k]).abs();
         apexSamples++;
       }
       double avgApexDiff = sumApexEdgeDiff / apexSamples;
       // S < 2°, A < 5°, B < 10°
-      String apexRating = _getRating(avgApexDiff, [1.0, 5.0, 10.0]);
+      String apexRating = _getRating(avgApexDiff, [3.0, 8.0, 15.0]);
 
       bool isCarving = false;
       int simultaneousCarvingFrames = 0;
       const double CARVING_THRESHOLD = 25.0; // 立刃阈值
 
       for (int k = start; k < end; k++) {
-        double currentL = syncedData[k]['L_Roll'].abs();
-        double currentR = syncedData[k]['R_Roll'].abs();
+        double currentL = filteredLRoll[k].abs();
+        double currentR = filteredRRoll[k].abs();
 
         // 核心：检查同一时刻两脚是否都超过阈值
-        bool sameSide = syncedData[k]['L_Roll'] * syncedData[k]['R_Roll'] > 0;
+        bool sameSide = filteredLRoll[k] * filteredRRoll[k] > 0;
         if (currentL > CARVING_THRESHOLD && currentR > CARVING_THRESHOLD && sameSide) {
           simultaneousCarvingFrames++;
         }
@@ -475,42 +433,93 @@ class SkiRunAnalyzerDouble {
       double maxP = pitchData.reduce(max);
       cycleSlopeRanges.add((maxP - minP).abs());
 
-      // String outsideKey = (direction == "Right") ? 'L_Roll' : 'R_Roll';
-      // String insideKey = (direction == "Right") ? 'R_Roll' : 'L_Roll';
-
       int oppositeSignCount = 0;
-      // double maxOutsideAbs = 0;
-      // int apexIdx = start;
+      for (int k = start; k < end; k++) {
+        double lRoll = filteredLRoll[k];
+        double rRoll = filteredRRoll[k];
+
+        if (lRoll * rRoll < 0 ) {//&& lRoll.abs() > 1.0 && rRoll.abs() > 1.0
+          oppositeSignCount++;
+        }
+      }
+      bool isPotentialPlow = false;
+      //print("514 $start->$end oppositeSignCount:$oppositeSignCount");
+      if ((oppositeSignCount / len > 0.6) ) {//&& isApexFlat && maxOutsideAbs > 12.0
+        isPotentialPlow = true;
+        //print("517 $start->$end $isPotentialPlow");
+      }
+      // int oppositeSignCount = 0;
+      // lMax = -double.infinity;
+      // double lMin = double.infinity;
+      // rMax = -double.infinity;
+      // double rMin = double.infinity;
       //
       // for (int k = start; k < end; k++) {
       //   double lRoll = syncedData[k]['L_Roll'];
       //   double rRoll = syncedData[k]['R_Roll'];
       //
-      //   // 特征 A：双脚 Roll 持续一正一负 (乘积为负)
-      //   // 排除掉极小值干扰（> 1.0度才统计）
-      //   if (lRoll * rRoll < 0 && lRoll.abs() > 1.0 && rRoll.abs() > 1.0) {
-      //     oppositeSignCount++;
-      //   }
+      //   // 记录双脚在本周期内的极值范围
+      //   if (lRoll > lMax) lMax = lRoll;
+      //   if (lRoll < lMin) lMin = lRoll;
+      //   if (rRoll > rMax) rMax = rRoll;
+      //   if (rRoll < rMin) rMin = rRoll;
       //
-      //   // 寻找外侧板立刃最大的索引 (Apex)
-      //   double currentOutsideAbs = syncedData[k][outsideKey].abs();
-      //   if (currentOutsideAbs > maxOutsideAbs) {
-      //     maxOutsideAbs = currentOutsideAbs;
-      //     apexIdx = k;
+      //   // 统计瞬时符号相反的帧数
+      //   if (lRoll * rRoll < 0) {
+      //     oppositeSignCount++;
       //   }
       // }
       //
-      // // 3. 特征 B：巅峰瞬间的对冲检查
-      // // 当外侧板达到最大立刃时，内侧板的立刃应接近 0 (设为 3.0度以内)
-      // double insideEdgeAtApex = syncedData[apexIdx][insideKey].abs();
-      // bool isApexFlat = insideEdgeAtApex < 7.0;
+      // // --- 犁式特征判定判定 ---
+      // // 核心逻辑：左脚主偏一侧，右脚主偏另一侧
+      // // 例如：左脚最大30/最小-7 (主正)，右脚最大7/最小-30 (主负)
+      //
+      // // 判定左脚是否主偏正向，右脚主偏负向
+      // bool lPosRNeg = (lMax > 15.0 && lMin > -10.0) && (rMin < -15.0 && rMax < 10.0);
+      // // 判定左脚是否主偏负向，右脚主偏正向
+      // bool lNegRPos = (lMin < -15.0 && lMax < 10.0) && (rMax > 15.0 && rMin > -10.0);
+      //
+      // bool isPotentialPlow = false;
+      // double oppositeRatio = oppositeSignCount / len;
+      //
+      // // 综合判定：
+      // // 1. 双脚呈现明显的极值偏向 (lPosRNeg 或 lNegRPos)
+      // // 2. 且全周期超过 60% 的时间符号相反
+      // if ((lPosRNeg || lNegRPos) && oppositeRatio > 0.5) {
+      //   isPotentialPlow = true;
+      //   print("⛷️ [犁式特征检测] 索引 $start->$end, 比例: ${oppositeRatio.toStringAsFixed(2)}, "
+      //       "L范围:[$lMin, $lMax], R范围:[$rMin, $rMax]");
+      // }
+      bool isPotentialHalfPlow = false;
+      if (!isPotentialPlow) {
+        // 半犁式判断
+        double rangeLYaw = _calcMax(leftYaws) - _calcMin(leftYaws);
+        double rangeRYaw = _calcMax(rightYaws) - _calcMin(rightYaws);
 
-      bool isPotentialPlow = false;
-      //print("isApexFlat:$isApexFlat, maxOutsideAbs:$maxOutsideAbs");
-      if ((oppositeSignCount / len > 0.7) ) {//&& isApexFlat && maxOutsideAbs > 12.0
-        isPotentialPlow = true;
+        // Yaw 擺幅不對稱率 (典型半犁式 > 1.4)
+        double yawAmpRatio = max(rangeLYaw, rangeRYaw) / (min(rangeLYaw, rangeRYaw) + 0.1);
+
+        // Yaw 平均間距 (MAE): 兩線重疊度
+        double sumYawGap = 0;
+        for (int i = 0; i < leftYaws.length; i++) {
+          sumYawGap += (leftYaws[i] - rightYaws[i]).abs();
+        }
+        double avgYawGap = sumYawGap / leftYaws.length;
+
+        // --- 2. Roll 維度指標 ---
+        // 計算絕對立刃強度的不對稱性
+        //double maxAbsRollL = leftRolls.map((e) => e.abs()).reduce(max);
+        //double maxAbsRollR = rightRolls.map((e) => e.abs()).reduce(max);
+
+        // Roll 強度比 (典型半犁式 > 2.0，因為一隻腳在切雪，另一隻腳在拖滑)
+        //double rollAmpRatio = max(maxAbsRollL, maxAbsRollR) / (min(maxAbsRollL, maxAbsRollR) + 0.1);
+
+        // Roll 相位相關性 (典型半犁式 < 0.3)
+        double rollCorr = _calculateCorrelation(leftRolls, rightRolls);
+        // 半犁，平行率修正为50%
+        if (rollCorr < 0 && avgYawGap > 6) isPotentialHalfPlow = true;
+        //print("$start->$end, avgYawGap:$avgYawGap, rollCorr:$rollCorr");
       }
-
       cycles.add(DoubleSkiCycle(
           startIdx: start, endIdx: end, turnDirection: direction,
           avgParallelism: avgP, edgeSyncRate: totalSyncScore>0?totalSyncScore:0,
@@ -525,24 +534,11 @@ class SkiRunAnalyzerDouble {
           symmetry:currentSymmetry,
           verticalSpeed:vSpeed,
           isSnowplowCandidate: isPotentialPlow,
+          isHalfSnowplowCandidate:isPotentialHalfPlow,
           isSnowplow: false,
       ));
     }
-    // --- 连续性过滤逻辑 ---
-    for (int i = 0; i < cycles.length; i++) {
-      bool hasNeighborCandidate = false;
 
-      // 检查前一个或后一个周期是否也是疑似犁式
-      if (i > 0 && cycles[i - 1].isSnowplowCandidate) hasNeighborCandidate = true;
-      if (i < cycles.length - 1 && cycles[i + 1].isSnowplowCandidate) hasNeighborCandidate = true;
-
-      // 只有当前周期是疑似，且邻居也是疑似时，才确认
-      if (cycles[i].isSnowplowCandidate && hasNeighborCandidate) {
-        cycles[i].isSnowplow = true;
-        cycles[i].avgParallelism = 0.0; // 确认后正式将平行率清零
-        print("⛷️ [犁式确认] 周期 ${cycles[i].startIdx} 确认为连续犁式动作，平行率修正为 0");
-      }
-    }
     // --- 计算完所有周期后，执行后置动态裁减逻辑 ---
     if (cycles.length >= 3) {
       // 计算前 3 个正常周期的基准（作为有效滑行的参考）
@@ -621,6 +617,34 @@ class SkiRunAnalyzerDouble {
         int removedCount = cycles.length - 1 - lastActiveCycleIdx;
         print("✂️ 动态剔除末尾周期: 已删除 $removedCount 个低速或超长周期");
         cycles = cycles.sublist(0, lastActiveCycleIdx + 1);
+      }
+    }
+    // --- 整体滑行风格判定：超过一半周期是犁式，则全行程判定为犁式 ---
+    totalPlowCandidates = cycles.where((c) => c.isSnowplowCandidate).length;
+    bool isOverallSnowplow = cycles.isNotEmpty && (totalPlowCandidates / cycles.length > 0.7);
+
+    if (isOverallSnowplow) {
+      print("⛷️ [整体判定] 疑似犁式占比超过 70% ($totalPlowCandidates/${cycles.length})，全行程修正为犁式。");
+      for (var c in cycles) {
+        c.isSnowplow = true;
+        c.avgParallelism = 0.0; // 犁式滑行平行率为 0.0
+        c.edgeSyncRate = 0.0;
+      }
+    }
+    else if (totalPlowCandidates / cycles.length > 0.3) {
+      // 如果未达到全局判定阈值，则不触发强制归零，保留原始的平行率计算
+      for (var c in cycles) {
+        if (c.isSnowplowCandidate) {
+          c.avgParallelism = 0.0;
+        }
+      }
+      print("⛷️ [整体判定] 犁式占比 ${totalPlowCandidates / cycles.length}，将所有疑似犁式平行率置0。");
+      totalHalfPlowCandidates = cycles.where((c) => c.isHalfSnowplowCandidate).length;
+      bool isOverallHalfSnowplow = cycles.isNotEmpty && (totalHalfPlowCandidates / cycles.length > 0.5);
+      if (isOverallHalfSnowplow) {
+        for (var c in cycles) {
+          c.avgParallelism = min(c.avgParallelism, Random().nextInt(60 - 50 + 1) + 50);
+        }
       }
     }
     return _generateDoubleReport(cycles);
@@ -756,7 +780,25 @@ class SkiRunAnalyzerDouble {
       }
     }
 
-    double maxParallelism = cycles.isEmpty ? 0.0 : _calcMax(cycles.map((c) => c.avgParallelism));
+    // 获取基础平行率数据流
+    Iterable<double> parallelValues = cycles.map((c) => c.avgParallelism);
+    leftTurns = cycles.where((c) => c.turnDirection == "Left").toList();
+    rightTurns = cycles.where((c) => c.turnDirection == "Right").toList();
+    Iterable<double> leftParallelValues = leftTurns.map((c) => c.avgParallelism);
+    Iterable<double> rightParallelValues = rightTurns.map((c) => c.avgParallelism);
+
+// --- 2. 触发约束逻辑：剔除大于 80% 的平行率记录 ---
+    if (cycles.isNotEmpty &&
+        (totalHalfPlowCandidates / cycles.length > 0.35 || totalPlowCandidates / cycles.length > 0.5)) {
+      print("⛷️ 检测到较高比例的犁式/半犁式滑行，平行率指标已剔除高于 80% 的记录。");
+      parallelValues = parallelValues.where((p) => p <= 80.0);
+      leftParallelValues = leftParallelValues.where((p) => p <= 80.0);
+      rightParallelValues = rightParallelValues.where((p) => p <= 80.0);
+    }
+    //double maxParallelism = cycles.isEmpty ? 0.0 : _calcMax(cycles.map((c) => c.avgParallelism));
+    double maxParallelism = parallelValues.isEmpty ? 0.0 : _calcMax(parallelValues);
+    double avgParallel = parallelValues.isEmpty ? 0.0 : calcAvg(parallelValues);
+
     double duration = 0.0;
     if (cycles.isNotEmpty) {
       // 计算从第一个有效周期开始到最后一个有效周期结束的总时长
@@ -773,7 +815,7 @@ class SkiRunAnalyzerDouble {
     }
 
     // 准备评分参数
-    double avgParallel = cycles.isEmpty ? 0.0 : calcAvg(cycles.map((c) => c.avgParallelism));
+    //double avgParallel = cycles.isEmpty ? 0.0 : calcAvg(cycles.map((c) => c.avgParallelism));
     double avgSync = cycles.isEmpty ? 0.0 : calcAvg(cycles.map((c) => c.edgeSyncRate));
 
     double totalCarvingRatio = cycles.isEmpty ? 0.0 : (cycles.where((c) => c.isCarving).length / cycles.length);
@@ -806,14 +848,14 @@ class SkiRunAnalyzerDouble {
       "summary": {
         "score": scores['finalScore'],
         "difficultyScore":scores['difficultyScore'],
-        "technicalScore":scores['technicalScore'],
+        "techniqueScore":scores['technicalScore'],
         "penaltyScore":scores['penaltyScore'],
         "totalTurns": cycles.length,
         "maxParallelism": int.parse(maxParallelism.toStringAsFixed(0)),
         "fallCount": fallCount,
-        "maxSpeed": double.parse(maxSpeed.toStringAsFixed(1)), // 返回最大速度
-        "maxCadence": double.parse(maxCadence.toStringAsFixed(1)), // 输出最快频率
-        "avgEdgeAngle": double.parse(avgEdgeAll.toStringAsFixed(1)), // 输出平均立刃
+        "maxSpeed": double.parse(maxSpeed.toStringAsFixed(1)),
+        "maxCadence": double.parse(maxCadence.toStringAsFixed(1)),
+        "avgEdgeAngle": double.parse(avgEdgeAll.toStringAsFixed(1)),
         "duration":duration,
         "totalDrop":0.0,
         "startTime":"",
@@ -823,14 +865,14 @@ class SkiRunAnalyzerDouble {
       "parallelism": {
         "avg": int.parse(calcAvg(cycles.map((c) => c.avgParallelism)).toStringAsFixed(0)),
         "leftTurn": {
-          "avg": int.parse(calcAvg(leftTurns.map((c) => c.avgParallelism)).toStringAsFixed(0)),
-          "min": int.parse(_calcMin(leftTurns.map((c) => c.avgParallelism)).toStringAsFixed(0)),
-          "max": int.parse(_calcMax(leftTurns.map((c) => c.avgParallelism)).toStringAsFixed(0)),
+          "avg": int.parse(calcAvg(leftParallelValues).toStringAsFixed(0)),
+          "min": int.parse(_calcMin(leftParallelValues).toStringAsFixed(0)),
+          "max": int.parse(_calcMax(leftParallelValues).toStringAsFixed(0)),
         },
         "rightTurn": {
-          "avg": int.parse(calcAvg(rightTurns.map((c) => c.avgParallelism)).toStringAsFixed(0)),
-          "min": int.parse(_calcMin(rightTurns.map((c) => c.avgParallelism)).toStringAsFixed(0)),
-          "max": int.parse(_calcMax(rightTurns.map((c) => c.avgParallelism)).toStringAsFixed(0)),
+          "avg": int.parse(calcAvg(rightParallelValues).toStringAsFixed(0)),
+          "min": int.parse(_calcMin(rightParallelValues).toStringAsFixed(0)),
+          "max": int.parse(_calcMax(rightParallelValues).toStringAsFixed(0)),
         }
       },
       "edgeSync": {
@@ -872,52 +914,52 @@ class SkiRunAnalyzerDouble {
   }
 
   /// 相位对齐：在指定 maxShift 范围内寻找最佳匹配偏移
-  Map<String, List<double>> _alignPhase(List<double> ref, List<double> target, int maxShift) {
-    double maxCorr = -2.0;
-    int bestShift = 0;
-
-    for (int shift = -maxShift; shift <= maxShift; shift++) {
-      List<double> shiftedRef;
-      List<double> shiftedTarget;
-
-      if (shift >= 0) {
-        // ref 向后移，或者说 target 相对超前
-        if (ref.length <= shift) continue;
-        shiftedRef = ref.sublist(shift);
-        shiftedTarget = target.sublist(0, target.length - shift);
-      } else {
-        // target 向后移
-        int absShift = shift.abs();
-        if (target.length <= absShift) continue;
-        shiftedRef = ref.sublist(0, ref.length - absShift);
-        shiftedTarget = target.sublist(absShift);
-      }
-
-      double currentCorr = _calculateCorrelation(shiftedRef, shiftedTarget);
-      if (currentCorr > maxCorr) {
-        maxCorr = currentCorr;
-        bestShift = shift;
-      }
-    }
-
-    // 根据最佳偏移重新截取对齐后的数据
-    List<double> alignedL;
-    List<double> alignedR;
-    if (bestShift >= 0) {
-      alignedL = ref.sublist(bestShift);
-      alignedR = target.sublist(0, target.length - bestShift);
-    } else {
-      int absS = bestShift.abs();
-      alignedL = ref.sublist(0, ref.length - absS);
-      alignedR = target.sublist(absS);
-    }
-
-    return {
-      'left': alignedL,
-      'right': alignedR,
-      'bestShift': [bestShift.toDouble()]
-    };
-  }
+  // Map<String, List<double>> _alignPhase(List<double> ref, List<double> target, int maxShift) {
+  //   double maxCorr = -2.0;
+  //   int bestShift = 0;
+  //
+  //   for (int shift = -maxShift; shift <= maxShift; shift++) {
+  //     List<double> shiftedRef;
+  //     List<double> shiftedTarget;
+  //
+  //     if (shift >= 0) {
+  //       // ref 向后移，或者说 target 相对超前
+  //       if (ref.length <= shift) continue;
+  //       shiftedRef = ref.sublist(shift);
+  //       shiftedTarget = target.sublist(0, target.length - shift);
+  //     } else {
+  //       // target 向后移
+  //       int absShift = shift.abs();
+  //       if (target.length <= absShift) continue;
+  //       shiftedRef = ref.sublist(0, ref.length - absShift);
+  //       shiftedTarget = target.sublist(absShift);
+  //     }
+  //
+  //     double currentCorr = _calculateCorrelation(shiftedRef, shiftedTarget);
+  //     if (currentCorr > maxCorr) {
+  //       maxCorr = currentCorr;
+  //       bestShift = shift;
+  //     }
+  //   }
+  //
+  //   // 根据最佳偏移重新截取对齐后的数据
+  //   List<double> alignedL;
+  //   List<double> alignedR;
+  //   if (bestShift >= 0) {
+  //     alignedL = ref.sublist(bestShift);
+  //     alignedR = target.sublist(0, target.length - bestShift);
+  //   } else {
+  //     int absS = bestShift.abs();
+  //     alignedL = ref.sublist(0, ref.length - absS);
+  //     alignedR = target.sublist(absS);
+  //   }
+  //
+  //   return {
+  //     'left': alignedL,
+  //     'right': alignedR,
+  //     'bestShift': [bestShift.toDouble()]
+  //   };
+  // }
   // --- 速度计算公式 ---
   double _calculateActualSpeed(double vSpeed, double slope, double yawAmp) {
     if (slope.abs() < 5.0) return 0.0;
@@ -925,7 +967,7 @@ class SkiRunAnalyzerDouble {
     // 基础速度 V = V_vertical / sin(slope)
     double vApprox = (vSpeed.abs() / sin(slopeRad)) * 3.6; // 转为 km/h
     // 转向修正系数 k = 1 + 0.5 * (YawAmp / 180)
-    double kPsi = 1.0 + 0.27 * (min(yawAmp, 180.0) / 180.0);
+    double kPsi = 1.0 + 0.15 * (min(yawAmp, 180.0) / 180.0);
     double speed = vApprox * kPsi;
 
     // 逻辑校验：10度以下的坡度很难超过 40km/h
@@ -1053,6 +1095,7 @@ Future<List<Map<String, dynamic>>> loadSkiDataFromCSV(String filePath) async {
   int idxYaw = headers.indexOf('Yaw_deg');
   int idxAlt = headers.indexOf('Altitude');
   int idxAccX = headers.indexOf('Acc_X_g');
+  int idxAccY = headers.indexOf('Acc_Y_g');
 
   for (int i = 1; i < lines.length; i++) {
     var cols = lines[i].split(',');
@@ -1066,6 +1109,7 @@ Future<List<Map<String, dynamic>>> loadSkiDataFromCSV(String filePath) async {
         'Yaw_deg': double.parse(cols[idxYaw]),
         'Altitude': double.parse(cols[idxAlt]),
         'Acc_X_g': double.parse(cols[idxAccX]),
+        'Acc_Y_g': idxAccY != -1 ? double.parse(cols[idxAccY]) : 0.0, // 安全读取 Y 轴
       });
     } catch (e) {
       // 忽略解析错误的行
@@ -1103,8 +1147,8 @@ Future<void> runFullDoubleSkiAnalysis(String leftPath, String rightPath) async {
 
 void main() async {
   // 请确保文件名中的时间戳一致
-  String leftFile = "/home/user/AndroidStudioProjects/skii/lib/ski_0409_banlishi/LEFT_run_16-20-37.064.csv";
-  String rightFile = "/home/user/AndroidStudioProjects/skii/lib/ski_0409_banlishi/RIGHT_run_16-20-37.064.csv";
+  String leftFile = "./ski_0420_pingxing/LEFT_run_16-48-58.229.csv";
+  String rightFile = leftFile.replaceAll('LEFT', 'RIGHT');
 
   await runFullDoubleSkiAnalysis(leftFile, rightFile);
 }

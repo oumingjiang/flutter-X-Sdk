@@ -20,6 +20,9 @@ class SnowboardStreamer {
   IOSink? currentRunSink;
   String? runStartTimeStr;
   late String outputDir = "./ski_singleboard";
+  // 基准高度与速度，用于同步给没有气压计的左脚
+  double masterFilteredAlt = 0.0;
+  double masterVSpeed = 0.0;
 
   final parser = SnowSensorParser();
   final analyzer = SkiRunAnalyzer();
@@ -138,29 +141,35 @@ class SnowboardStreamer {
       return null;
     }
     initialSideStateIfNeed(side, samples[0]);
+    SensorSample firstSample = samples[0];
+    if (side == 'RIGHT') {
+      // 只有右脚计算气压高度
+      double rawAlt = calculateAltitudeFromPressure(firstSample.press / 100);
+      altQueue['RIGHT']!.addLast(rawAlt);
+      if (altQueue['RIGHT']!.length > (windowSize / packetRate)) altQueue['RIGHT']!.removeFirst();
+
+      masterFilteredAlt = getMovingAverage('RIGHT', 3);
+
+      if (altQueue['RIGHT']!.length > 6) {
+        double oldAlt1s = getMovingAverageAtOffset('RIGHT', 6, 3);
+        masterVSpeed = (masterFilteredAlt - oldAlt1s);
+      }
+    }
+
+    // 无论哪只脚的数据，状态判断和缓存都使用右脚算出的 master 值
+    double vSpeed = masterVSpeed;
+    double filteredAlt = masterFilteredAlt;
+    // 1s 间隔计算垂直速度
+    verticalSpeed[side] = vSpeed;
+
     // TODO: 不计算零漂？零漂计算不对反而会更差？
     for (var s in samples) {
       s.gyrDPS[0] -= gyroBias[side]![0];
       s.gyrDPS[1] -= gyroBias[side]![1];
       s.gyrDPS[2] -= gyroBias[side]![2];
     }
-    SensorSample firstSample = samples[0];
 
     latestGyro[side] = firstSample.gyrDPS; // 更新当前侧的陀螺仪数据
-
-    double rawAlt = calculateAltitudeFromPressure(firstSample.press/100);
-    altQueue[side]!.addLast(rawAlt);
-    if (altQueue[side]!.length > (windowSize / packetRate)) altQueue[side]!.removeFirst();
-
-    // 1s 间隔计算垂直速度
-    double vSpeed = 0.0;
-    double filteredAlt = getMovingAverage(side, 3); // 降低均滑次数，因为包频率低了
-    // 1秒间隔计算垂直速度：偏移量改为 100 / 16 ≈ 6 个包
-    if (altQueue[side]!.length > 6) {
-      double oldAlt1s = getMovingAverageAtOffset(side, 6, 3);
-      vSpeed = (filteredAlt - oldAlt1s);
-    }
-    verticalSpeed[side] = vSpeed;
 
     // -----------------------------------------------------------------------
     // 将处理好的数据（包括样本、时间戳、高度、速度）推入缓存
@@ -241,7 +250,7 @@ class SnowboardStreamer {
         }
       }
       if (currentStatus[side] == SkiStatus.end || currentStatus[side] == SkiStatus.lifting) {
-        totalDrop = (runStartAlt[side]! - filteredAlt);
+        totalDrop = (runStartAlt['RIGHT'] ?? runStartAlt[side] ?? 0.0) - filteredAlt;
         // 如果落差大于 8m，确认为一趟有效滑行
         if (totalDrop > 8.0) {
           isFinalizing = true;

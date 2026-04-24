@@ -93,17 +93,24 @@ class SnowboardStreamerSkatingJturn extends SnowboardStreamer {
     SensorSample firstSample = samples[0];
     latestGyro[side] = firstSample.gyrDPS;
 
-    double rawAlt = calculateAltitudeFromPressure(firstSample.press/100);
-    altQueue[side]!.addLast(rawAlt);
-    if (altQueue[side]!.length > (windowSize / packetRate)) altQueue[side]!.removeFirst();
+    if (side == 'RIGHT') {
+      // 只有右脚计算气压高度
+      double rawAlt = calculateAltitudeFromPressure(firstSample.press / 100);
+      altQueue['RIGHT']!.addLast(rawAlt);
+      if (altQueue['RIGHT']!.length > (windowSize / packetRate)) altQueue['RIGHT']!.removeFirst();
 
-    double vSpeed = 0.0;
-    double filteredAlt = getMovingAverage(side, 3);
-    double totalDrop = (runStartAlt[side] ?? 0.0) - filteredAlt; // 滑行开始到现在的落差
-    if (altQueue[side]!.length > 6) {
-      double oldAlt1s = getMovingAverageAtOffset(side, 6, 3);
-      vSpeed = (filteredAlt - oldAlt1s);
+      masterFilteredAlt = getMovingAverage('RIGHT', 3);
+
+      if (altQueue['RIGHT']!.length > 6) {
+        double oldAlt1s = getMovingAverageAtOffset('RIGHT', 6, 3);
+        masterVSpeed = (masterFilteredAlt - oldAlt1s);
+      }
     }
+    // 无论哪只脚的数据，状态判断和缓存都使用右脚算出的 master 值
+    double vSpeed = masterVSpeed;
+    double filteredAlt = masterFilteredAlt;
+
+    double totalDrop = (runStartAlt['RIGHT'] ?? runStartAlt[side] ?? 0.0) - filteredAlt; // 滑行开始到现在的落差
 
     updateSkiStatus(side, firstSample, vSpeed);
 

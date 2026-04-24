@@ -103,17 +103,24 @@ class SnowboardStreamerSkating extends SnowboardStreamerSkatingJturn {
     SensorSample firstSample = samples[0];
     latestGyro[side] = firstSample.gyrDPS;
 
-    double rawAlt = calculateAltitudeFromPressure(firstSample.press/100);
-    altQueue[side]!.addLast(rawAlt);
-    if (altQueue[side]!.length > (windowSize / packetRate)) altQueue[side]!.removeFirst();
+    if (side == 'RIGHT') {
+      // 只有右脚计算气压高度
+      double rawAlt = calculateAltitudeFromPressure(firstSample.press / 100);
+      altQueue['RIGHT']!.addLast(rawAlt);
+      if (altQueue['RIGHT']!.length > (windowSize / packetRate)) altQueue['RIGHT']!.removeFirst();
 
-    double vSpeed = 0.0;
-    double filteredAlt = getMovingAverage(side, 3);
-    double totalDrop = (runStartAlt[side] ?? 0.0) - filteredAlt; // 滑行开始到现在的落差
-    if (altQueue[side]!.length > 6) {
-      double oldAlt1s = getMovingAverageAtOffset(side, 6, 3);
-      vSpeed = (filteredAlt - oldAlt1s);
+      masterFilteredAlt = getMovingAverage('RIGHT', 3);
+
+      if (altQueue['RIGHT']!.length > 6) {
+        double oldAlt1s = getMovingAverageAtOffset('RIGHT', 6, 3);
+        masterVSpeed = (masterFilteredAlt - oldAlt1s);
+      }
     }
+    // 无论哪只脚的数据，状态判断和缓存都使用右脚算出的 master 值
+    double vSpeed = masterVSpeed;
+    double filteredAlt = masterFilteredAlt;
+
+    double totalDrop = (runStartAlt['RIGHT'] ?? runStartAlt[side] ?? 0.0) - filteredAlt; // 滑行开始到现在的落差
 
     updateSkiStatus(side, firstSample, vSpeed);
 
@@ -206,7 +213,7 @@ class SnowboardStreamerSkating extends SnowboardStreamerSkatingJturn {
           double freePitchRange = pWindow.reduce(max) - pWindow.reduce(min);
           double strappedRollRange = rWindow.reduce(max) -
               rWindow.reduce(min);
-          // print("195 $strappedRollRange, $freePitchRange");
+          print("195 $strappedRollRange, $freePitchRange");
           if (strappedRollRange > 70.0 && freePitchRange > 60.0) {
             isGlobalFallLocked = true;
             fallDataStartTime = currentTime;
@@ -231,7 +238,7 @@ void main() async {
   final streamer = SnowboardStreamerSkating(leftBindingAngle: 15.0, rightBindingAngle: -15.0, isLeftLead: true);
 
   // 请在此指定唯一的输入文件
-  final String inputFilePath = 'E:\\log_2026-03-07.txt';
+  final String inputFilePath = '/home/user/下载/sensordata/0302/extracted/danjiaopd/extracted_14_41_45.txt';//'addside_15_26_00.txt'; //'beginner/extracted_14_51_33.txt';//
   final inputFile = File(inputFilePath);
 
   if (!await inputFile.exists()) {

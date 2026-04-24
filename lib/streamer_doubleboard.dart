@@ -19,7 +19,11 @@ class SnowboardStreamerDoubleBoard {
   // 文件 IO
   IOSink? currentRunSink;
   String? runStartTimeStr;
-  late String outputDir = "./ski_doubleboard";
+  late String outputDir = "./ski_0413_lishi";
+
+  // 基准高度与速度，用于同步给没有气压计的左脚
+  double masterFilteredAlt = 0.0;
+  double masterVSpeed = 0.0;
 
   final parser = SnowSensorParserDoubleBoard();
   final analyzer = SkiRunAnalyzerDouble();
@@ -155,18 +159,24 @@ class SnowboardStreamerDoubleBoard {
 
     latestGyro[side] = firstSample.gyrDPS; // 更新当前侧的陀螺仪数据
 
-    double rawAlt = calculateAltitudeFromPressure(firstSample.press/100);
-    altQueue[side]!.addLast(rawAlt);
-    if (altQueue[side]!.length > (windowSize / packetRate)) altQueue[side]!.removeFirst();
+    if (side == 'RIGHT') {
+      // 只有右脚计算气压高度
+      double rawAlt = calculateAltitudeFromPressure(firstSample.press / 100);
+      altQueue['RIGHT']!.addLast(rawAlt);
+      if (altQueue['RIGHT']!.length > (windowSize / packetRate)) altQueue['RIGHT']!.removeFirst();
 
-    // 1s 间隔计算垂直速度
-    double vSpeed = 0.0;
-    double filteredAlt = getMovingAverage(side, 3); // 降低均滑次数，因为包频率低了
-    // 1秒间隔计算垂直速度：偏移量改为 100 / 16 ≈ 6 个包
-    if (altQueue[side]!.length > 6) {
-      double oldAlt1s = getMovingAverageAtOffset(side, 6, 3);
-      vSpeed = (filteredAlt - oldAlt1s);
+      masterFilteredAlt = getMovingAverage('RIGHT', 3);
+
+      if (altQueue['RIGHT']!.length > 6) {
+        double oldAlt1s = getMovingAverageAtOffset('RIGHT', 6, 3);
+        masterVSpeed = (masterFilteredAlt - oldAlt1s);
+      }
     }
+
+    // 无论哪只脚的数据，状态判断和缓存都使用右脚算出的 master 值
+    double vSpeed = masterVSpeed;
+    double filteredAlt = masterFilteredAlt;
+    // 1s 间隔计算垂直速度
     verticalSpeed[side] = vSpeed;
 
     // -----------------------------------------------------------------------
@@ -438,6 +448,9 @@ class SnowboardStreamerDoubleBoard {
       'Gyr_X':s.gyrDPS[0],
       'Gyr_Y':s.gyrDPS[1],
       'Gyr_Z':s.gyrDPS[2],
+      'magGauss_X':s.magGauss[0],
+      'magGauss_Y':s.magGauss[1],
+      'magGauss_Z':s.magGauss[2],
     });
   }
   // 辅助方法：结束并保存滑行
@@ -447,7 +460,7 @@ class SnowboardStreamerDoubleBoard {
     saveSideDataToCSV('RIGHT', endTime);
     Map<String, dynamic> finalReport = await analyzer.analyzeDoubleRun(
         leftData:runDataBuffer['LEFT']!, rightData:runDataBuffer['RIGHT']!);
-
+    if (finalReport.isEmpty) return null;
     if (finalReport['summary']['duration'] < 9) return null;
     finalReport['summary']["totalDrop"] = totalDrop;
     String startTimeStr = actualRunStartTime ?? "00:00:00";
@@ -468,9 +481,9 @@ class SnowboardStreamerDoubleBoard {
     String fileName = "$outputDir/${side}_run_${end}.csv";
     final file = File(fileName);
     final sink = file.openWrite();
-    sink.writeln("Timestamp,Roll_deg,Pitch_deg,Yaw_deg,Altitude,Acc_X_g,Acc_Y_g,Acc_Z_g");
+    sink.writeln("Timestamp,Roll_deg,Pitch_deg,Yaw_deg,Altitude,Acc_X_g,Acc_Y_g,Acc_Z_g,magGauss_X,magGauss_Y,magGauss_Z");
     for (var r in runDataBuffer[side]!) {
-      sink.writeln("${r['Timestamp']},${r['Roll_deg'].toStringAsFixed(2)},${r['Pitch_deg'].toStringAsFixed(2)},${r['Yaw_deg'].toStringAsFixed(2)},${r['Altitude'].toStringAsFixed(2)},${r['Acc_X_g'].toStringAsFixed(2)},${r['Acc_Y_g'].toStringAsFixed(2)},${r['Acc_Z_g'].toStringAsFixed(2)}");//
+      sink.writeln("${r['Timestamp']},${r['Roll_deg'].toStringAsFixed(2)},${r['Pitch_deg'].toStringAsFixed(2)},${r['Yaw_deg'].toStringAsFixed(2)},${r['Altitude'].toStringAsFixed(2)},${r['Acc_X_g'].toStringAsFixed(2)},${r['Acc_Y_g'].toStringAsFixed(2)},${r['Acc_Z_g'].toStringAsFixed(2)},${r['magGauss_X'].toStringAsFixed(2)},${r['magGauss_Y'].toStringAsFixed(2)},${r['magGauss_Z'].toStringAsFixed(2)}");//
     }
     sink.close();
     print("📁 Exported $side CSV: $fileName");
@@ -485,7 +498,7 @@ void main() async {
   final idRegExp = RegExp(r'\[(?<timestamp>\d{2}:\d{2}:\d{2}\.\d{3})\]\s+数据\s+--\s+(?<device_id>[A-Za-z0-9_]+)=.*');
   final hexRegExp = RegExp(r'HEX:\s+(?<hex_data>[0-9A-F\s]+)', caseSensitive: false);
 
-  final inputFile = File('D:/Documents/WeChat Files/wxid_0j30gnr52h7822/FileStorage/File/2026-04/K2Demo_log_20260408_141749.txt');
+  final inputFile = File('/home/user/下载/sensordata/0413/extracted/lishi/extracted_15_38_00.txt');
   if (!await inputFile.exists()) { print("Error: sensor_log.txt not found"); return; }
 
   String? currentTimestamp;
