@@ -1,0 +1,129 @@
+plugins {
+    id 'base'
+    id 'maven-publish'
+}
+
+group = 'com.github.oumingjiang'
+version = System.getenv('VERSION') ?: 'local-SNAPSHOT'
+description = 'Prebuilt Flutter AAR package for the snowboard SDK.'
+
+def flutterReleaseRoot = file("$projectDir/maven-release/com/example/flutter_module/flutter_release")
+def publishedPomFiles = fileTree(flutterReleaseRoot) {
+    include '**/*.pom'
+}.files.toList()
+
+if (publishedPomFiles.isEmpty()) {
+    throw new GradleException("No published Flutter release POM was found under ${flutterReleaseRoot}.")
+}
+
+def sourcePomFile = publishedPomFiles.max { it.parentFile.lastModified() }
+def sourceVersionDir = sourcePomFile.parentFile
+
+def requireSingleArtifact = { String pattern, String kind ->
+    def matches = fileTree(sourceVersionDir) {
+        include pattern
+    }.files.toList()
+    if (matches.size() != 1) {
+        throw new GradleException("Expected exactly one ${kind} in ${sourceVersionDir}, found: ${matches*.name}")
+    }
+    matches.first()
+}
+
+def releaseAarFile = requireSingleArtifact('*.aar', 'AAR artifact')
+def releaseSourcesJarFile = requireSingleArtifact('*-sources.jar', 'sources jar')
+def releaseJavadocJarFile = requireSingleArtifact('*-javadoc.jar', 'javadoc jar')
+
+def sourcePom = new XmlSlurper(false, false).parse(sourcePomFile)
+def transitiveDependencies = sourcePom.dependencies.dependency.collect { dependency ->
+    [
+        groupId   : dependency.groupId.text(),
+        artifactId: dependency.artifactId.text(),
+        version   : dependency.version.text(),
+        scope     : dependency.scope.text() ?: 'compile',
+    ]
+}
+
+publishing {
+    publications {
+        release(MavenPublication) {
+            artifactId = 'flutter-k2-sdk'
+
+            artifact(releaseAarFile) {
+                extension = 'aar'
+            }
+            artifact(releaseSourcesJarFile) {
+                classifier = 'sources'
+            }
+            artifact(releaseJavadocJarFile) {
+                classifier = 'javadoc'
+            }
+
+            pom {
+                name = 'flutter-k2-sdk'
+                description = 'Flutter module packaged as a reusable Android AAR for snowboard algorithm integration.'
+                url = 'https://github.com/oumingjiang/flutter-k2-sdk'
+
+                licenses {
+                    license {
+                        name = 'Apache-2.0'
+                        url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
+                    }
+                }
+
+                developers {
+                    developer {
+                        id = 'oumingjiang'
+                        name = 'oumingjiang'
+                    }
+                }
+
+                scm {
+                    url = 'https://github.com/oumingjiang/flutter-k2-sdk'
+                    connection = 'scm:git:https://github.com/oumingjiang/flutter-k2-sdk.git'
+                    developerConnection = 'scm:git:ssh://git@github.com/oumingjiang/flutter-k2-sdk.git'
+                }
+
+                withXml {
+                    def root = asNode()
+
+                    if (root.packaging.isEmpty()) {
+                        root.appendNode('packaging', 'aar')
+                    }
+
+                    if (!transitiveDependencies.isEmpty()) {
+                        def dependenciesNode = root.appendNode('dependencies')
+                        transitiveDependencies.each { dependency ->
+                            def dependencyNode = dependenciesNode.appendNode('dependency')
+                            dependencyNode.appendNode('groupId', dependency.groupId)
+                            dependencyNode.appendNode('artifactId', dependency.artifactId)
+                            dependencyNode.appendNode('version', dependency.version)
+                            dependencyNode.appendNode('scope', dependency.scope)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    repositories {
+        mavenLocal()
+    }
+}
+
+def verifyPrebuiltArtifacts = tasks.register('verifyPrebuiltArtifacts') {
+    doLast {
+        [sourcePomFile, releaseAarFile, releaseSourcesJarFile, releaseJavadocJarFile].each { artifactFile ->
+            if (!artifactFile.exists()) {
+                throw new GradleException("Missing required prebuilt artifact: ${artifactFile}")
+            }
+        }
+    }
+}
+
+tasks.named('build') {
+    dependsOn verifyPrebuiltArtifacts
+}
+
+tasks.named('publishToMavenLocal') {
+    dependsOn verifyPrebuiltArtifacts
+}
