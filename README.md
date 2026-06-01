@@ -1,4 +1,4 @@
-# flutter-k2-sdk
+# Fever-sdk
 
 这是一个基于 Flutter Module 的 Android SDK 仓库。
 
@@ -30,14 +30,14 @@
 当前仓库对应的目标坐标为：
 
 ```gradle
-implementation "com.github.oumingjiang:flutter-k2-sdk:v1.0.0"
+implementation "com.github.oumingjiang:Fever-sdk:1.0.0"
 ```
 
 其中：
 
 - `com.github.oumingjiang` 来自 GitHub 用户名
-- `flutter-k2-sdk` 来自仓库名和根级发布配置
-- `v1.0.0` 替换为你的 Git tag
+- `Fever-sdk` 来自仓库名和根级发布配置
+- `1.0.0` 替换为你的 Git tag（与你当前 release 保持一致）
 
 ## 给其他开发者的接入方式
 
@@ -66,7 +66,7 @@ dependencyResolutionManagement {
 
 ```gradle
 dependencies {
-    implementation "com.github.oumingjiang:flutter-k2-sdk:v1.0.0"
+    implementation "com.github.oumingjiang:Fever-sdk:1.0.0"
 }
 ```
 

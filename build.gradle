@@ -5,7 +5,7 @@ plugins {
 
 group = 'com.github.oumingjiang'
 version = System.getenv('VERSION') ?: 'local-SNAPSHOT'
-description = 'Prebuilt Flutter AAR package for the snowboard SDK.'
+description = 'Prebuilt Flutter AAR package for the Fever SDK.'
 
 def flutterReleaseRoot = file("$projectDir/maven-release/com/example/flutter_module/flutter_release")
 def publishedPomFiles = fileTree(flutterReleaseRoot) {
@@ -46,7 +46,7 @@ def transitiveDependencies = sourcePom.dependencies.dependency.collect { depende
 publishing {
     publications {
         release(MavenPublication) {
-            artifactId = 'flutter-k2-sdk'
+            artifactId = 'Fever-sdk'
 
             artifact(releaseAarFile) {
                 extension = 'aar'
@@ -59,9 +59,9 @@ publishing {
             }
 
             pom {
-                name = 'flutter-k2-sdk'
-                description = 'Flutter module packaged as a reusable Android AAR for snowboard algorithm integration.'
-                url = 'https://github.com/oumingjiang/flutter-k2-sdk'
+                name = 'Fever-sdk'
+                description = 'Flutter module packaged as a reusable Android AAR for Fever SDK integration.'
+                url = 'https://github.com/oumingjiang/Fever-sdk'
 
                 licenses {
                     license {
@@ -78,9 +78,9 @@ publishing {
                 }
 
                 scm {
-                    url = 'https://github.com/oumingjiang/flutter-k2-sdk'
-                    connection = 'scm:git:https://github.com/oumingjiang/flutter-k2-sdk.git'
-                    developerConnection = 'scm:git:ssh://git@github.com/oumingjiang/flutter-k2-sdk.git'
+                    url = 'https://github.com/oumingjiang/Fever-sdk'
+                    connection = 'scm:git:https://github.com/oumingjiang/Fever-sdk.git'
+                    developerConnection = 'scm:git:ssh://git@github.com/oumingjiang/Fever-sdk.git'
                 }
 
                 withXml {
