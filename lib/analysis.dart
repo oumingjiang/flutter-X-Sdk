@@ -272,7 +272,7 @@ class SkiRunAnalyzer {
         double maxP = findMaxInRange(pitchData, startIdx, endIdx);
         cycleSlopeRanges.add((maxP - minP).abs());
 
-        if (validCycles.isNotEmpty) {
+        if (validCycles.isNotEmpty && allYawExtremes.length>0) {
           var lastCycle = validCycles.last;
           // 修正：不再区分波峰波谷，直接在所有极值中寻找换刃点之后的第一个顶点
           int preIdx = findNearestIdx(allYawExtremes, lastCycle.transitionIdx!);
@@ -704,11 +704,15 @@ class SkiRunAnalyzer {
         smoothedCadences.add(cadence);
       }
     }
+
     double avgCadence = calcAvg(smoothedCadences);
-    print("708 avgCadence:$avgCadence");
+    //print("720 avgCadence:$avgCadence ${stats.maxSlope>11.0}");
     List<String> skills = [];
-    if (avgCadence > 30 && avgCadence < 60) skills.add("小回转");
+    if (avgCadence > 33 && avgCadence < 60 && stats.maxSpeed < 27) skills.add("搓雪小回转");
+    else if (avgCadence > 37  && avgCadence < 60 && stats.maxSpeed > 30) skills.add("走刃小回转");
     else if (avgCadence > 60) skills.add("滚刃");
+    else if (avgCadence < 33 && avgCadence > 22) skills.add("中回转");
+    else if (avgCadence < 18) skills.add("大回转");
 
     // 换刃水平判定 (流畅 vs 初学者) ---
     // 汇总所有换刃的高质量评级 (S + A)
@@ -784,6 +788,10 @@ class SkiRunAnalyzer {
     //double avgSkiddingToe = 1.0 - avgCarvingToe;
 
     double avgCarvingHeel = (stats.heelTotalCount > 0) ? stats.heelCarvingCount / stats.heelTotalCount : 0.0;
+    if (skills.contains("搓雪小回转")) {
+      avgCarvingToe = 0.0;
+      avgCarvingHeel = 0.0;
+    }
     //double avgSkiddingHeel = 1.0 - avgCarvingHeel;
     if (avgCarvingToe > 0.5) {
       skills.add("前刃走刃");

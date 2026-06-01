@@ -19,8 +19,9 @@ class SnowboardStreamer {
   // 文件 IO
   IOSink? currentRunSink;
   String? runStartTimeStr;
-  late String outputDir = "./ski_singleboard";
+  late String outputDir = "./ski_0528_danban";
   // 基准高度与速度，用于同步给没有气压计的左脚
+  String? activePressureSide;
   double masterFilteredAlt = 0.0;
   double masterVSpeed = 0.0;
 
@@ -87,7 +88,7 @@ class SnowboardStreamer {
   final int packetsPerSecond = 6; // 大约每秒 6.25 个包
 
   static const int sampleRate = 100;
-  final int windowSize = 10 * sampleRate;
+  final int windowSize = 10 * sampleRate; //10秒窗口
 
   bool isFinalizing = false;
   String? actualRunStartTime; // 用于记录滑行开始的那个时间戳
@@ -137,23 +138,48 @@ class SnowboardStreamer {
     String side = samples[0].source;
 
     if (side!='LEFT'&&side!='RIGHT') {
-      //print("side is not set $side");
+      print("side is not set $side");
       return null;
     }
     initialSideStateIfNeed(side, samples[0]);
     SensorSample firstSample = samples[0];
-    if (side == 'RIGHT') {
-      // 只有右脚计算气压高度
-      double rawAlt = calculateAltitudeFromPressure(firstSample.press / 100);
-      altQueue['RIGHT']!.addLast(rawAlt);
-      if (altQueue['RIGHT']!.length > (windowSize / packetRate)) altQueue['RIGHT']!.removeFirst();
+    // 计算当前数据包中有效样本的平均值 (过滤 0 值) ---
+    double sumPress = 0;
+    int pressCount = 0;
+    
+    for (var s in samples) {
+      // 气压均值计算 (过滤 0)
+      if (s.press > 0) {
+        sumPress += s.press;
+        pressCount++;
+      }
+    }
 
-      masterFilteredAlt = getMovingAverage('RIGHT', 3);
+    // 计算最终稳健值
+    double avgPress = pressCount > 0 ? sumPress / pressCount : 0.0;
+    // --- 2. 稳健的气压锁定与过滤逻辑 ---
+    if (activePressureSide == null && avgPress > 0) {
+      activePressureSide = side;
+      print("🎯 [传感器锁定] 检测到有效气压源并锁定至: $activePressureSide");
+    }
 
-      if (altQueue['RIGHT']!.length > 6) {
-        double oldAlt1s = getMovingAverageAtOffset('RIGHT', 6, 3);
+    if (avgPress > 0 && side == activePressureSide) {
+      // 使用包均值计算高度，而非首个样本
+      double rawAlt = calculateAltitudeFromPressure(avgPress / 100);
+
+      altQueue[side]!.addLast(rawAlt);
+
+      if (altQueue[side]!.length > (windowSize / packetRate)) {
+        altQueue[side]!.removeFirst();
+      }
+
+      masterFilteredAlt = getMovingAverage(side, 3);
+
+      if (altQueue[side]!.length > 6) {
+        double oldAlt1s = getMovingAverageAtOffset(side, 6, 3);
         masterVSpeed = (masterFilteredAlt - oldAlt1s);
       }
+      //print("168 $timestamp, avgPress:$avgPress vSpeed:$masterVSpeed, side:$side");
     }
 
     // 无论哪只脚的数据，状态判断和缓存都使用右脚算出的 master 值
@@ -193,21 +219,8 @@ class SnowboardStreamer {
     if (currentStatus[side] == SkiStatus.descending && isProcessingRun[side] == false) {
       String startTime = timestamp;
       runStartAlt[side] = filteredAlt;
-      // if (lastIdleTimeMap[side] == "") {
-      //   startTime = timestamp;
-      //   lastIdleTimeMap[side] = timestamp;
-      // }
-      // else {
-      //   startTime = lastIdleTimeMap[side]!;
-      // }
-
-      // if (lastProcessedStartTime[side] == startTime) {
-      //   // 如果这次检测到的开始时间与上次完全一样，说明是重复触发，不做处理
-      //   return null;
-      // }
-
+      
       isProcessingRun[side] = true;
-      //lastProcessedStartTime[side] = startTime; // 成功触发，更新记录
       actualRunStartTime = startTime;
       runDataBuffer[side]?.clear(); // 清空本次滑行数据容器
 
@@ -237,22 +250,23 @@ class SnowboardStreamer {
               1)}°)，判定为假滑行，重置起点。");
 
           // 终止当前错误滑行并重新初始化
-          isProcessingRun['LEFT'] = false;
-          isProcessingRun['RIGHT'] = false;
+          hasCheckedUturn = true;
+          // isProcessingRun['LEFT'] = false;
+          // isProcessingRun['RIGHT'] = false;
           runDataBuffer['LEFT']?.clear();
           runDataBuffer['RIGHT']?.clear();
           return null; // 退出当前处理
         }
 
         // 如果落差已经超过 2.5 米且未掉头，认为通过了“掉头区”，停止监测以节省性能
-        if (totalDrop > 2.5) {
+        if (totalDrop > 1.5) {
           hasCheckedUturn = true;
         }
       }
       if (currentStatus[side] == SkiStatus.end || currentStatus[side] == SkiStatus.lifting) {
-        totalDrop = (runStartAlt['RIGHT'] ?? runStartAlt[side] ?? 0.0) - filteredAlt;
+        totalDrop = (runStartAlt[side] ?? 0.0) - filteredAlt;
         // 如果落差大于 8m，确认为一趟有效滑行
-        if (totalDrop > 8.0) {
+        if (totalDrop > 8.0) {//
           isFinalizing = true;
           Map<String, dynamic>? report = await finalizeRun(timestamp);
           isFinalizing = false; // 解锁
@@ -260,12 +274,10 @@ class SnowboardStreamer {
           isProcessingRun['RIGHT'] = false;
           runDataBuffer['LEFT']?.clear();
           runDataBuffer['RIGHT']?.clear();
-          //lastIdleTimeMap['LEFT'] = ""; //避免仍然记录本次的其实时间，可能无法触发下次滑行
-          //lastIdleTimeMap['RIGHT'] = "";
           return report;
           //return null;
         }
-        print("drop is less than 8 :$totalDrop");
+        print("drop is less than 8 :${runStartAlt[side]} $filteredAlt");
         isProcessingRun['LEFT'] = false;
         isProcessingRun['RIGHT'] = false;
         runDataBuffer['LEFT']?.clear();
@@ -326,14 +338,14 @@ class SnowboardStreamer {
 
     // 跳躍/劇烈顛簸過濾：在空中或衝擊時不變更狀態
     if (accMag > 2.8 || accMag < 0.2) return;
-
-    // --- 2. 狀態切換與持續性判斷 ---
-    if (vSpeed < -0.03 && currentStatus[side] != SkiStatus.lifting) {
+    
+    if (vSpeed < -0.03) {// && currentStatus[side] != SkiStatus.lifting
       // 下降趨勢
       descendingCount[side] = (descendingCount[side] ?? 0) + 1;
       liftingCount[side] = 0;
       staticDurationCounter[side] = 0;
-      if (descendingCount[side]! >= (300 / packetRate).round()) currentStatus[side] = SkiStatus.descending;
+      //print("347 ${descendingCount[side]!}");
+      if (descendingCount[side]! >= (300 / packetRate).round()) {currentStatus[side] = SkiStatus.descending;}
     }
     // 这里判断上升的阈值非常重要！！！vSpeed > 0.1可能高了？这里为了确保不会误识别加大了限制
     else if (vSpeed > 0.03 && currentStatus[side] != SkiStatus.descending) {
@@ -341,7 +353,7 @@ class SnowboardStreamer {
       liftingCount[side] = (liftingCount[side] ?? 0) + 1;
       descendingCount[side] = 0;
       staticDurationCounter[side] = 0;
-      if (liftingCount[side]! >= (300 / packetRate).round()) currentStatus[side] = SkiStatus.lifting;
+      if (liftingCount[side]! >= (300 / packetRate).round()) {currentStatus[side] = SkiStatus.lifting;};
     }
     else {
       // 速度平緩區
@@ -528,8 +540,7 @@ class SnowboardStreamer {
     // 4. 执行最终的数据清洗：剔除 > 90 度的点并重新生成 JSON
     Map<String, dynamic> finalReport = _cleanAndFinalizeReport(selectedRaw);
     finalReport['summary'] = Map<String, dynamic>.from(finalReport['summary']);
-    // 滑行时间小于9秒，认为是无效滑行
-    if (finalReport['summary']['duration'] < 9) return null;
+
     // 逻辑：如果左脚角度小，首选左脚；否则首选右脚。
     // 若首选脚的数值无效(<=0)，则使用另一只脚的数值。
     double finalMaxSlope = 0.0;
@@ -570,7 +581,8 @@ class SnowboardStreamer {
     finalReport['summary']['startTime'] = startFixed;
     finalReport['summary']['endTime'] = endFixed;
     finalReport['summary']['totalDrop'] = totalDrop;
-
+    // 滑行时间小于9秒，认为是无效滑行
+    if (finalReport['summary']['duration'] < 7) return null;
     // --- A. 难度分 (上限 100分) ---
     // 坡度分 (满分30): 坡度 / 40 * 30
     double scoreSlope = (finalMaxSlope / 40.0 * 30.0).clamp(0.0, 30.0);
@@ -629,7 +641,6 @@ class SnowboardStreamer {
     finalReport['summary']['difficultyScore'] = max(0, int.parse(difficultyScore.toStringAsFixed(0)));
     finalReport['summary']['techniqueScore'] = max(0, int.parse(techniqueScore.toStringAsFixed(0)));
     finalReport['summary']['penaltyScore'] = max(0, int.parse(penalty.toStringAsFixed(0)));
-
     return finalReport;
   }
 
@@ -712,7 +723,7 @@ void main() async {
   final idRegExp = RegExp(r'\[(?<timestamp>\d{2}:\d{2}:\d{2}\.\d{3})\]\s+数据\s+--\s+(?<device_id>[A-Za-z0-9_]+)=.*');
   final hexRegExp = RegExp(r'HEX:\s+(?<hex_data>[0-9A-F\s]+)', caseSensitive: false);
 
-  final inputFile = File('/home/user/下载/sensordata/0401(danbanzj)/log_2026-04-01.txt');
+  final inputFile = File('/home/user/下载/sensordata/0204/log_2026-02-04.txt');
   if (!await inputFile.exists()) { print("Error: sensor_log.txt not found"); return; }
 
   String? currentTimestamp;

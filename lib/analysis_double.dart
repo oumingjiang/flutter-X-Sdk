@@ -178,6 +178,13 @@ class SkiRunAnalyzerDouble {
 
     List<double> filteredLRoll = lowPassFilter(syncedData.map<double>((e) => e['L_Roll'] as double).toList(), 1.0);
     List<double> filteredRRoll = lowPassFilter(syncedData.map<double>((e) => e['R_Roll'] as double).toList(), 1.0);
+    
+    double idleRollBaseLeft = calculateDynamicRollBase(filteredLRoll, filteredLYaw);
+    double idleRollBaseRight = calculateDynamicRollBase(filteredRRoll, filteredRYaw);
+
+    // 刚性扣除初始零漂，还原纯粹由骨骼动作和雪刃切雪带来的「净立刃角度」
+    filteredLRoll = filteredLRoll.map((e) => e - idleRollBaseLeft).toList();
+    filteredRRoll = filteredRRoll.map((e) => e - idleRollBaseRight).toList();
     // 全局去趋势：消除“爬坡”分量
     filteredLYaw = _detrend(filteredLYaw);
     filteredRYaw = _detrend(filteredRYaw);
@@ -283,10 +290,10 @@ class SkiRunAnalyzerDouble {
       double trendScore = 0.0;
       int sampleCount = 0;
       double forceScore= 0.0;
-      for (int k = 30; k < leftYaws.length; k+=30) {
+      for (int k = 50; k < leftYaws.length; k+=50) {
         // 幅度相似性 (基于相对位移)
-        double deltaL = leftYaws[k] - leftYaws[k-30];
-        double deltaR = rightYaws[k] - rightYaws[k-30];
+        double deltaL = leftYaws[k] - leftYaws[k-50];
+        double deltaR = rightYaws[k] - rightYaws[k-50];
         double relativeDiff = (deltaL - deltaR).abs();
 
         // 平行转弯时，双板承受的向心力 Acc_Y 应该成比例
@@ -295,14 +302,14 @@ class SkiRunAnalyzerDouble {
 
         //print("281 deltaL:$deltaL, deltaR:$deltaR, relativeDiff:$relativeDiff");
         double frameScore;
-        if (relativeDiff < 3.0) {
+        if (relativeDiff < 5.0) {
           // 精准区间 (0-5度)：分值保持在 1.0 ~ 0.85，奖励极高的平行度
-          frameScore = 1.0 - (relativeDiff / 3.0) * 0.15;
+          frameScore = 1.0 - (relativeDiff / 5.0) * 0.15;
         }
-        else if (relativeDiff < 8.0) {
-          // 优秀区间 (5-10度)：分值 0.85 ~ 0.70
-          frameScore = 0.85 - ((relativeDiff - 3.0) / 5.0) * 0.15;
-        }
+        // else if (relativeDiff < 8.0) {
+        //   // 优秀区间 (5-10度)：分值 0.85 ~ 0.70
+        //   frameScore = 0.85 - ((relativeDiff - 3.0) / 5.0) * 0.15;
+        // }
         // else if (relativeDiff < 25.0) {
         //   // 良好区间 (15-25度)：分值 0.70 ~ 0.30，斜率变陡，鼓励向 15度以内靠拢
         //   frameScore = 0.7 - ((relativeDiff - 15.0) / 10.0) * 0.4;
@@ -316,7 +323,7 @@ class SkiRunAnalyzerDouble {
         sampleCount++;
       }
       double avgP = (sampleCount > 0) ? (sumAmpScore / sampleCount) * 100 : 0;
-      print("319 $start->$end avgP:$avgP");
+      //print("319 $start->$end avgP:$avgP");
       // --- 立刃同步分析 ---
       List<double> leftRolls = filteredLRoll.sublist(start, end);
       List<double> rightRolls = filteredRRoll.sublist(start, end);
@@ -362,8 +369,8 @@ class SkiRunAnalyzerDouble {
       // --- 综合立刃同步率评分 ---
       //double totalSyncScore = edgeSym * 0.3 +  trendScore* 0.7;
       double magScore = (totalMagScore/magCount)* 100;
-      double totalSyncScore = trendScore* 0.7 + magScore*0.3; //TODO 需要考虑立刃幅度吗?
-      print("409 $start->$end avgS:$totalSyncScore, trendScore:$trendScore, magScore:$magScore");
+      double totalSyncScore = trendScore*0.7 + magScore*0.3; //TODO 需要考虑立刃幅度吗?
+      //print("409 $start->$end avgS:$totalSyncScore, trendScore:$trendScore, magScore:$magScore");
 
 
       int entryEnd = start + (len * 0.2).round();
@@ -619,34 +626,8 @@ class SkiRunAnalyzerDouble {
         cycles = cycles.sublist(0, lastActiveCycleIdx + 1);
       }
     }
-    // --- 整体滑行风格判定：超过一半周期是犁式，则全行程判定为犁式 ---
-    totalPlowCandidates = cycles.where((c) => c.isSnowplowCandidate).length;
-    bool isOverallSnowplow = cycles.isNotEmpty && (totalPlowCandidates / cycles.length > 0.7);
-
-    if (isOverallSnowplow) {
-      print("⛷️ [整体判定] 疑似犁式占比超过 70% ($totalPlowCandidates/${cycles.length})，全行程修正为犁式。");
-      for (var c in cycles) {
-        c.isSnowplow = true;
-        c.avgParallelism = 0.0; // 犁式滑行平行率为 0.0
-        c.edgeSyncRate = 0.0;
-      }
-    }
-    else if (totalPlowCandidates / cycles.length > 0.3) {
-      // 如果未达到全局判定阈值，则不触发强制归零，保留原始的平行率计算
-      for (var c in cycles) {
-        if (c.isSnowplowCandidate) {
-          c.avgParallelism = 0.0;
-        }
-      }
-      print("⛷️ [整体判定] 犁式占比 ${totalPlowCandidates / cycles.length}，将所有疑似犁式平行率置0。");
-      totalHalfPlowCandidates = cycles.where((c) => c.isHalfSnowplowCandidate).length;
-      bool isOverallHalfSnowplow = cycles.isNotEmpty && (totalHalfPlowCandidates / cycles.length > 0.5);
-      if (isOverallHalfSnowplow) {
-        for (var c in cycles) {
-          c.avgParallelism = min(c.avgParallelism, Random().nextInt(60 - 50 + 1) + 50);
-        }
-      }
-    }
+    if (cycles.length - 2 > 1) cycles = cycles.sublist(0, cycles.length - 2); // 删除最后一个周期，最后一个周期可能是平地的平行滑行
+    
     return _generateDoubleReport(cycles);
   }
 
@@ -703,6 +684,15 @@ class SkiRunAnalyzerDouble {
       for (var cycle in cycles) {
         // 执行最终速度计算
         cycle.actualSpeed = _calculateActualSpeed(cycle.verticalSpeed, avgSlope, cycle.yawAmplitude);
+        if (cycle.isSnowplowCandidate) {
+          if (cycle.actualSpeed > 20.0) {
+            cycle.isSnowplowCandidate = false;
+          } 
+        }
+        
+        if (cycle.isHalfSnowplowCandidate && cycle.actualSpeed > 25.0) {
+          cycle.isHalfSnowplowCandidate = false;
+        }
       }
     }
     double maxSpeed = 0.0;
@@ -729,6 +719,36 @@ class SkiRunAnalyzerDouble {
         maxSpeed = validSpeeds[cutIndex];
       }
     }
+
+    // --- 整体滑行风格判定：超过一半周期是犁式，则全行程判定为犁式 ---
+    totalPlowCandidates = cycles.where((c) => c.isSnowplowCandidate).length;
+    bool isOverallSnowplow = cycles.isNotEmpty && (totalPlowCandidates / cycles.length > 0.7);
+
+    if (isOverallSnowplow) {
+      print("⛷️ [整体判定] 疑似犁式占比超过 70% ($totalPlowCandidates/${cycles.length})，全行程修正为犁式。");
+      for (var c in cycles) {
+        c.isSnowplow = true;
+        c.avgParallelism = 0.0; // 犁式滑行平行率为 0.0
+        c.edgeSyncRate = 0.0;
+      }
+    }
+    else if (totalPlowCandidates / cycles.length > 0.3) {
+      // 如果未达到全局判定阈值，则不触发强制归零，保留原始的平行率计算
+      for (var c in cycles) {
+        if (c.isSnowplowCandidate) {
+          c.avgParallelism = 0.0;
+        }
+      }
+      print("⛷️ [整体判定] 犁式占比 ${totalPlowCandidates / cycles.length}，将所有疑似犁式平行率置0。");
+      totalHalfPlowCandidates = cycles.where((c) => c.isHalfSnowplowCandidate).length;
+      bool isOverallHalfSnowplow = cycles.isNotEmpty && (totalHalfPlowCandidates / cycles.length > 0.5);
+      if (isOverallHalfSnowplow) {
+        for (var c in cycles) {
+          c.avgParallelism = min(c.avgParallelism, Random().nextInt(60 - 50 + 1) + 50);
+        }
+      }
+    }
+    
     // 统计最大对称率
     double maxSym = 0.0;
     for (var c in cycles) {
@@ -795,6 +815,15 @@ class SkiRunAnalyzerDouble {
       leftParallelValues = leftParallelValues.where((p) => p <= 80.0);
       rightParallelValues = rightParallelValues.where((p) => p <= 80.0);
     }
+
+    // --- 如果单边平均平行率低于 80%，则统计最高平行率时剔除 > 90% 的数据 ---
+    // double avgLeftP = leftParallelValues.isEmpty ? 0.0 : calcAvg(leftParallelValues);
+    // double avgRightP = rightParallelValues.isEmpty ? 0.0 : calcAvg(rightParallelValues);
+    // Iterable<double> maxParallelSource = parallelValues;
+    // if (avgLeftP < 80.0 || avgRightP < 80.0) {
+    //   print("📉 检测到单边平均平行率低于 80% (左: ${avgLeftP.toStringAsFixed(1)}, 右: ${avgRightP.toStringAsFixed(1)})，最高平行率统计已剔除 > 90% 的数据。");
+    //   maxParallelSource = parallelValues.where((p) => p <= 90.0);
+    // }
     //double maxParallelism = cycles.isEmpty ? 0.0 : _calcMax(cycles.map((c) => c.avgParallelism));
     double maxParallelism = parallelValues.isEmpty ? 0.0 : _calcMax(parallelValues);
     double avgParallel = parallelValues.isEmpty ? 0.0 : calcAvg(parallelValues);
@@ -1147,7 +1176,7 @@ Future<void> runFullDoubleSkiAnalysis(String leftPath, String rightPath) async {
 
 void main() async {
   // 请确保文件名中的时间戳一致
-  String leftFile = "./ski_0420_pingxing/LEFT_run_16-48-58.229.csv";
+  String leftFile = "./doubleboard/LEFT_run_15-16-21.622.csv";
   String rightFile = leftFile.replaceAll('LEFT', 'RIGHT');
 
   await runFullDoubleSkiAnalysis(leftFile, rightFile);

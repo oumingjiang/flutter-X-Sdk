@@ -19,9 +19,10 @@ class SnowboardStreamerDoubleBoard {
   // 文件 IO
   IOSink? currentRunSink;
   String? runStartTimeStr;
-  late String outputDir = "./ski_0413_lishi";
+  late String outputDir = "./doubleboard";
 
   // 基准高度与速度，用于同步给没有气压计的左脚
+  String? activePressureSide;
   double masterFilteredAlt = 0.0;
   double masterVSpeed = 0.0;
 
@@ -66,17 +67,12 @@ class SnowboardStreamerDoubleBoard {
   final Map<String, int> staticDurationCounter = {}; // 深度静止计数器
 
   Map<String, bool> isProcessingRun = {'LEFT':false, 'RIGHT':false};
-
-  // 用于双脚同步性检测的变量
-  final Map<String, List<double>> latestGyro = {"LEFT": [0,0,0], "RIGHT": [0,0,0]};
-  int outOfSyncCounter = 0; // 不同步计数器
-
+  
   final Map<String, double> runStartYaw = {'LEFT': 0.0, 'RIGHT': 0.0};
   bool hasCheckedUturn = false;
 
   //final Map<String, SensorSample> lastIdleSample = {};
   final Map<String, double> runStartAlt = {};
-  //final Map<String, String> lastIdleTimeMap = {};
   final Map<String, String> lastProcessedStartTime = {'LEFT': "", 'RIGHT': ""};
 
   final int packetRate = 16;
@@ -120,24 +116,7 @@ class SnowboardStreamerDoubleBoard {
       'pitch': pitch * 180 / pi,
     };
   }
-
-  // 判断过去 4 秒是否在平地走路
-  bool isWalking(String side) {
-    var queue = altQueue[side];
-    if (queue == null || queue.length < 30) return false; // 数据不足 4 秒
-
-    // 提取最近 4 秒的高度数据
-    List<double> recentAlts = queue.toList().sublist(queue.length - 30);
-
-    // 计算这段时间内的总落差
-    double maxAlt = recentAlts.reduce(max);
-    double minAlt = recentAlts.reduce(min);
-    double range = maxAlt - minAlt;
-
-    // 如果 4 秒内高度起伏极小（例如小于 0.3 米），说明没有明显的坡度下降，处于平地或走路状态
-    return range < 0.15;
-  }
-
+  
   Future<Map<String, dynamic>?> processHexLine(String hex, String timestamp) async {
     if (isFinalizing) return null;
     hex = hex.replaceAll(RegExp(r'\s+'), '');
@@ -157,18 +136,40 @@ class SnowboardStreamerDoubleBoard {
     }
     SensorSample firstSample = samples[0];
 
-    latestGyro[side] = firstSample.gyrDPS; // 更新当前侧的陀螺仪数据
+    // 计算当前数据包中有效样本的平均值 (过滤 0 值) ---
+    double sumPress = 0;
+    int pressCount = 0;
+    
+    for (var s in samples) {
+      // 气压均值计算 (过滤 0)
+      if (s.press > 0) {
+        sumPress += s.press;
+        pressCount++;
+      }
+    }
 
-    if (side == 'RIGHT') {
-      // 只有右脚计算气压高度
-      double rawAlt = calculateAltitudeFromPressure(firstSample.press / 100);
-      altQueue['RIGHT']!.addLast(rawAlt);
-      if (altQueue['RIGHT']!.length > (windowSize / packetRate)) altQueue['RIGHT']!.removeFirst();
+    // 计算最终稳健值
+    double avgPress = pressCount > 0 ? sumPress / pressCount : 0.0;
+    
+    // --- 2. 稳健的气压锁定与过滤逻辑 ---
+    if (activePressureSide == null && avgPress > 0) {
+      activePressureSide = side;
+      print("🎯 [传感器锁定] 检测到有效气压源并锁定至: $activePressureSide");
+    }
 
-      masterFilteredAlt = getMovingAverage('RIGHT', 3);
+    if (avgPress > 0 && side == activePressureSide) {
+      // 使用包均值计算高度，而非首个样本
+      double rawAlt = calculateAltitudeFromPressure(avgPress / 100);
+      altQueue[side]!.addLast(rawAlt);
 
-      if (altQueue['RIGHT']!.length > 6) {
-        double oldAlt1s = getMovingAverageAtOffset('RIGHT', 6, 3);
+      if (altQueue[side]!.length > (windowSize / packetRate)) {
+        altQueue[side]!.removeFirst();
+      }
+
+      masterFilteredAlt = getMovingAverage(side, 3);
+
+      if (altQueue[side]!.length > 6) {
+        double oldAlt1s = getMovingAverageAtOffset(side, 6, 3);
         masterVSpeed = (masterFilteredAlt - oldAlt1s);
       }
     }
@@ -202,23 +203,10 @@ class SnowboardStreamerDoubleBoard {
 
     if (currentStatus[side] == SkiStatus.descending && isProcessingRun[side]==false) {
       String startTime = timestamp;
-      // String startTime;
-      // if (lastIdleTimeMap[side] =="") {
-      //   startTime = timestamp;
-      // }
-      // else {
-      //   startTime = lastIdleTimeMap[side]!;
-      // }
-      // if (lastProcessedStartTime[side] == startTime) {
-      //   // 如果这次检测到的开始时间与上次完全一样，说明是重复触发，不做处理
-      //   //print("176 检测到的开始时间与上次完全一样:startTime$startTime, timestamp:$timestamp");
-      //   return null;
-      // }
+      
       isProcessingRun['LEFT'] = true;
-      //lastProcessedStartTime['LEFT'] = startTime; // 成功触发，更新记录
       runDataBuffer['LEFT']?.clear(); // 清空本次滑行数据容器
       isProcessingRun['RIGHT'] = true;
-      //lastProcessedStartTime['RIGHT'] = startTime; // 成功触发，更新记录
       runDataBuffer['RIGHT']?.clear(); // 清空本次滑行数据容器
       actualRunStartTime = startTime;
       runStartAlt['LEFT'] = filteredAlt;
@@ -244,7 +232,7 @@ class SnowboardStreamerDoubleBoard {
       } else {
         reInitializePose('RIGHT', samples[0]);
       }
-      print("start skii at $side from $startTime decending time $timestamp");
+      //print("start skii at $side from $startTime decending time $timestamp");
     }
     else if (isProcessingRun[side]==true) {
       // 滑行初期 180 度掉头判定
@@ -283,7 +271,7 @@ class SnowboardStreamerDoubleBoard {
           runDataBuffer['RIGHT']?.clear();
           return report;
         }
-        print("drop is less than 8 :$totalDrop");
+        //print("drop is less than 8 :$totalDrop");
         isProcessingRun['LEFT'] = false;
         isProcessingRun['RIGHT'] = false;
         runDataBuffer['LEFT']?.clear();
@@ -311,7 +299,7 @@ class SnowboardStreamerDoubleBoard {
     if (accMag > 2.8 || accMag < 0.2) return;
 
     // --- 2. 狀態切換與持續性判斷 ---
-    if (vSpeed < -0.02 && currentStatus[side] != SkiStatus.lifting) {
+    if (vSpeed < -0.02) {
       // 下降趨勢
       descendingCount[side] = (descendingCount[side] ?? 0) + 1;
       liftingCount[side] = 0;
@@ -319,12 +307,12 @@ class SnowboardStreamerDoubleBoard {
       if (descendingCount[side]! >= (300 / packetRate).round()) currentStatus[side] = SkiStatus.descending;
     }
     // 这里判断上升的阈值非常重要！！！vSpeed > 0.1可能高了？
-    else if (vSpeed > 0.03 && currentStatus[side] != SkiStatus.descending) {
+    else if (vSpeed > 0.03) {//  && currentStatus[side] != SkiStatus.descending
       // 上升趨勢 (纜車)
       liftingCount[side] = (liftingCount[side] ?? 0) + 1;
       descendingCount[side] = 0;
       staticDurationCounter[side] = 0;
-      if (liftingCount[side]! >= (300 / packetRate).round()) currentStatus[side] = SkiStatus.lifting;
+      if (liftingCount[side]! >= (400 / packetRate).round()) currentStatus[side] = SkiStatus.lifting;
     }
     else {
       // 速度平緩區
@@ -461,7 +449,7 @@ class SnowboardStreamerDoubleBoard {
     Map<String, dynamic> finalReport = await analyzer.analyzeDoubleRun(
         leftData:runDataBuffer['LEFT']!, rightData:runDataBuffer['RIGHT']!);
     if (finalReport.isEmpty) return null;
-    if (finalReport['summary']['duration'] < 9) return null;
+    if (finalReport['summary']['duration'] < 7) return null;
     finalReport['summary']["totalDrop"] = totalDrop;
     String startTimeStr = actualRunStartTime ?? "00:00:00";
     String startFixed = startTimeStr.split('.').first;
@@ -498,7 +486,7 @@ void main() async {
   final idRegExp = RegExp(r'\[(?<timestamp>\d{2}:\d{2}:\d{2}\.\d{3})\]\s+数据\s+--\s+(?<device_id>[A-Za-z0-9_]+)=.*');
   final hexRegExp = RegExp(r'HEX:\s+(?<hex_data>[0-9A-F\s]+)', caseSensitive: false);
 
-  final inputFile = File('/home/user/下载/sensordata/0413/extracted/lishi/extracted_15_38_00.txt');
+  final inputFile = File('D:\\Documents\\WeChat Files\\wxid_0j30gnr52h7822\\FileStorage\\File\\2026-05\\extracted_17_45_00.txt');
   if (!await inputFile.exists()) { print("Error: sensor_log.txt not found"); return; }
 
   String? currentTimestamp;
